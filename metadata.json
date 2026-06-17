@@ -1,0 +1,6 @@
+{
+  "name": "NeuralOS",
+  "description": "Luxurious single-page landing page for NeuralOS - The AI brain for your business.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
