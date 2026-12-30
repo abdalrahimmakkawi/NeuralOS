@@ -61,6 +61,8 @@ export async function fixture(location?: string) {
     };
     if (req.method === "OPTIONS") return send({});
     if (path.startsWith("/storage/v1/object/neural-sources/")) {
+      if (!tokens.has(req.headers.authorization?.slice(7) ?? ""))
+        return send({ message: "unauthorized" }, 403);
       archived.push(path);
       return send({ Key: path });
     }
@@ -105,7 +107,7 @@ export async function fixture(location?: string) {
   });
   const url = await listen(fake),
     pub = { url, key: "sb_publishable_fixture" };
-  const platform = supabase(pub, "sb_secret_fixture");
+  const platform = supabase(pub, db);
   const ai = new AI(
     db,
     plans({ TEAM_AI: "2", TEAM_SEATS: "3", TEAM_RUNS: "8" }),

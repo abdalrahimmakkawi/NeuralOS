@@ -2,7 +2,7 @@
 
 ## Default experience
 
-Individual and team workspaces start with Managed AI. The [third migration](supabase/migrations/202612310003_managed_ai.sql) upgrades the former offline default only if there is no recorded gateway selection. It preserves explicit offline, BYOK and private Ollama choices. Apply it after migrations 001 and 002 as described in [the runbook](SAAS.md). It does not change the separate local launcher.
+Individual and team workspaces start with Managed AI. The [third migration](supabase/migrations/20261230171023_managed_ai.sql) upgrades the former offline default only if there is no recorded gateway selection. It preserves explicit offline, BYOK and private Ollama choices. Apply it after migrations 001 and 002 as described in [the runbook](SAAS.md). It does not change the separate local launcher.
 
 Preview is the shipping configuration. The existing verified policy compiler and exact excerpts work locally on the server. There is no inference traffic, model token consumption or fabricated model output in preview. A request that explicitly requires model inference cannot be released in preview. Owners can select an alternative under Settings & billing. Selecting a different provider clears any previous BYOK or connector configuration.
 

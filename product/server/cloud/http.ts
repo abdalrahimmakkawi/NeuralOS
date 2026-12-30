@@ -4,12 +4,19 @@ import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { Engine } from "./engine.ts";
 import { Accounts } from "./accounts.ts";
-import { database, plans, requireThat, Problem, type User } from "./db.ts";
+import {
+  database,
+  plans,
+  requireThat,
+  Problem,
+  type User,
+  type DB,
+} from "./db.ts";
 import { AI } from "./ai.ts";
 import { configuredManaged } from "./managed.ts";
 import { billing } from "./billing.ts";
 type PublicConfig = { url: string; key: string };
-export function supabase(pub: PublicConfig, service: string) {
+export function supabase(pub: PublicConfig, db: DB) {
   const opts = {
     auth: {
       autoRefreshToken: false,
@@ -26,9 +33,7 @@ export function supabase(pub: PublicConfig, service: string) {
     },
   };
   const auth = createClient(pub.url, pub.key, opts);
-  const storage = createClient(pub.url, service, opts).storage.from(
-    "neural-sources",
-  );
+
   return {
     async verify(token: string) {
       const { data, error } = await auth.auth.getUser(token);
@@ -45,13 +50,43 @@ export function supabase(pub: PublicConfig, service: string) {
         email: data.user.email.toLowerCase(),
       };
     },
-    async archive(wid: string, id: string, text: string) {
-      const { error } = await storage.upload(
-        wid + "/" + id + ".txt",
-        Buffer.from(text),
-        { contentType: "text/plain", upsert: false },
-      );
-      requireThat(!error, 503, "Private source archive unavailable.");
+    async archive(
+      wid: string,
+      id: string,
+      text: string,
+      actor: string,
+      token?: string,
+    ) {
+      requireThat(token, 401);
+      const path = wid + "/" + id + ".txt";
+      const storage = createClient(pub.url, pub.key, {
+        ...opts,
+        accessToken: async () => token,
+      }).storage.from("neural-sources");
+      await db.tx(actor, async (q) => {
+        await q(
+          "delete from neural.archive_permits where workspace=$1 and expires<=now()",
+          [wid],
+        );
+        await q(
+          "insert into neural.archive_permits(workspace,actor,path) values($1,$2,$3)",
+          [wid, actor, path],
+        );
+      });
+      try {
+        const { error } = await storage.upload(path, Buffer.from(text), {
+          contentType: "text/plain",
+          upsert: false,
+        });
+        requireThat(!error, 503, "Private source archive unavailable.");
+      } finally {
+        await db.tx(actor, (q) =>
+          q(
+            "delete from neural.archive_permits where workspace=$1 and path=$2",
+            [wid, path],
+          ),
+        );
+      }
     },
   };
 }
@@ -110,7 +145,7 @@ export function cloud(
         try {
           await ai.db.tx(null, (q) =>
             q(
-              "select j.id,j.binding,c.nanos,m.period from neural.jobs j,neural.managed_calls c,neural.managed_total m limit 0",
+              "select j.id,j.binding,c.nanos,m.period from neural.jobs j,neural.managed_calls c,neural.managed_total m,neural.archive_permits p limit 0",
             ),
           );
           send({ ok: true });
@@ -180,7 +215,7 @@ export function cloud(
       const raw = await read();
       if (path === "/api/account")
         return send(await accounts.handle(actor, wid, raw));
-      return send(await engine.handle(actor, wid, path, raw));
+      return send(await engine.handle(actor, wid, path, raw, token));
     } catch (e) {
       if (e instanceof Problem) return send({ error: e.message }, e.status);
       if (e instanceof SyntaxError || e instanceof z.ZodError)
@@ -208,7 +243,7 @@ if (import.meta.main) {
     "Use a publishable client key.",
   );
   const pub = { url, key };
-  const origin = new URL(value("APP_ORIGIN"));
+  const origin = new URL(env.APP_ORIGIN || value("RENDER_EXTERNAL_URL"));
   requireThat(origin.protocol === "https:");
   const db = database(value("DATABASE_URL"), env.PG_CA);
   const limits = plans(env);
@@ -221,12 +256,7 @@ if (import.meta.main) {
     undefined,
     configuredManaged(env, master),
   );
-  requireThat(
-    value("SUPABASE_SECRET_KEY").startsWith("sb_secret_"),
-    500,
-    "Use the Supabase server secret key.",
-  );
-  const { archive, verify } = supabase(pub, value("SUPABASE_SECRET_KEY"));
+  const { archive, verify } = supabase(pub, db);
   const engine = new Engine(ai, archive);
   const payments = billing(
     db,
@@ -237,13 +267,19 @@ if (import.meta.main) {
   );
   const server = cloud(engine, pub, origin.origin, verify, payments);
   let busy = false;
+  let lastFailure = "";
   const timer = setInterval(async () => {
     if (busy) return;
     busy = true;
     try {
       await engine.tick();
-    } catch {
-      console.error("Worker unavailable");
+      lastFailure = "";
+    } catch (error) {
+      const code = String((error as { code?: string })?.code || "UNKNOWN");
+      const diagnostic = /^[A-Z0-9_]{2,50}$/.test(code) ? code : "UNKNOWN";
+      if (lastFailure !== diagnostic)
+        console.error("Worker unavailable", diagnostic);
+      lastFailure = diagnostic;
     } finally {
       busy = false;
     }

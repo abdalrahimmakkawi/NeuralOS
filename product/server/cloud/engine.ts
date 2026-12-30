@@ -96,7 +96,13 @@ async function save(q: Query, s: Space, w: Workspace) {
   );
   requireThat(rows.length, 409, "Workspace changed. Refresh and retry.");
 }
-export type Archive = (wid: string, id: string, text: string) => Promise<void>;
+export type Archive = (
+  wid: string,
+  id: string,
+  text: string,
+  actor: string,
+  token?: string,
+) => Promise<void>;
 export class Engine {
   ai: AI;
   archive: Archive;
@@ -104,7 +110,13 @@ export class Engine {
     this.ai = ai;
     this.archive = archive;
   }
-  async handle(u: User, wid: string, path: string, raw?: unknown) {
+  async handle(
+    u: User,
+    wid: string,
+    path: string,
+    raw?: unknown,
+    token?: string,
+  ) {
     const action =
       raw === undefined
         ? "read"
@@ -218,7 +230,8 @@ export class Engine {
           const text = brain
             ? await b.dispatch({ action: "source", id: result })
             : w.read().docs.find((d) => d.id === result)?.text;
-          if (typeof text === "string") await this.archive(wid, result, text);
+          if (typeof text === "string")
+            await this.archive(wid, result, text, u.id, token);
         }
         await this.ai.db.tx(u.id, async (q) => {
           const live = await space(q, wid, true);

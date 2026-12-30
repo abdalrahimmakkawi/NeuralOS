@@ -18,7 +18,7 @@ test("upgrade only changes untouched offline defaults", async (t) => {
   t.after(() => pg.close());
   const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   await migrate(pg, async (file) => {
-    if (!file.endsWith("003_managed_ai.sql")) return;
+    if (!file.endsWith("_managed_ai.sql")) return;
     for (const [i, id] of ids.entries()) {
       await pg.query("insert into auth.users values($1)", [id]);
       await pg.query(
@@ -180,6 +180,8 @@ test("both plans default to managed preview, mock routes compile skills and sele
     f.engine.handle(b.user, b.id, "/api/brain", body) as Promise<{
       result: string;
     }>;
+  // This engine-only test has no HTTP session. The cloud API suite covers the storage adapter.
+  f.engine.archive = async () => {};
   const { result: id } = await brain({
     action: "import",
     file: { owner: "HR", title: "Policy", text: "Payroll goes to Finance." },

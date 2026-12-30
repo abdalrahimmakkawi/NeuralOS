@@ -17,7 +17,7 @@ assert.ok(
     local.includes(new URL(connectionString).hostname),
 );
 const key = process.env.PUBLISHABLE_KEY || process.env.ANON_KEY;
-const secret = process.env.SECRET_KEY || process.env.SERVICE_ROLE_KEY;
+
 const bootstrap = new Pool({ connectionString });
 const login = new URL(connectionString);
 login.username = "neural_login";
@@ -50,7 +50,7 @@ const db = {
   },
 };
 const pub = { url, key };
-const adapter = supabase(pub, secret);
+const adapter = supabase(pub, db);
 const ai = new AI(db, plans({}), randomBytes(32), [], async () => ({
   sources: [1],
 }));
@@ -106,6 +106,15 @@ try {
     })
   ).json();
   assert.ok(result);
+  assert.ok(
+    (
+      await a.sdk.storage
+        .from("neural-sources")
+        .upload(id + "/unauthorized.txt", Buffer.from("blocked"), {
+          contentType: "text/plain",
+        })
+    ).error,
+  );
   assert.equal((await b.call(id, "/api/state")).status, 403);
   const path = id + "/" + result + ".txt";
   assert.equal(
