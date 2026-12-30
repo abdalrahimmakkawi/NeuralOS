@@ -1,0 +1,334 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { fixture, migrate, postgres } from "./cloud-fixture.ts";
+import { Accounts } from "../server/cloud/accounts.ts";
+import { plans, space, Problem } from "../server/cloud/db.ts";
+import {
+  configuredManaged,
+  credentialScope,
+  routes,
+  type Managed,
+} from "../server/cloud/managed.ts";
+import { seal, decrypt } from "../server/cloud/keys.ts";
+import { canonical, templates } from "../server/core.ts";
+
+test("upgrade only changes untouched offline defaults", async (t) => {
+  const { pg } = await postgres();
+  t.after(() => pg.close());
+  const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  await migrate(pg, async (file) => {
+    if (!file.endsWith("003_managed_ai.sql")) return;
+    for (const [i, id] of ids.entries()) {
+      await pg.query("insert into auth.users values($1)", [id]);
+      await pg.query(
+        "insert into neural.spaces(id,name,plan,owner_id,members) values($1,'Test','individual',$1,$2)",
+        [id, { [id]: { role: "owner" } }],
+      );
+      if (i === 1)
+        await pg.query(
+          "insert into neural.audit(workspace,actor,event) values($1,'owner','gateway')",
+          [id],
+        );
+      if (i > 1)
+        await pg.query("update neural.spaces set gateway=$2 where id=$1", [
+          id,
+          { provider: i === 2 ? "openai" : "ollama", model: "test" },
+        ]);
+    }
+  });
+  for (const [i, id] of ids.entries()) {
+    const [s] = (
+      await pg.query<{ gateway: { provider: string } }>(
+        "select gateway from neural.spaces where id=$1",
+        [id],
+      )
+    ).rows;
+    assert.equal(
+      s.gateway.provider,
+      ["managed", "offline", "openai", "ollama"][i],
+    );
+  }
+});
+
+const prompt = { system: "Return JSON.", data: "Synthetic evidence." };
+const compile = { action: "compile", document: "demo-0" };
+const fake: Managed["infer"] = async (_, r) => ({
+  model: r.model,
+  input: 100,
+  cached: 20,
+  output: 10,
+  content: '{"sources":[1]}',
+});
+async function setup(t: TestContext) {
+  const f = await fixture();
+  t.after(() => f.close());
+  assert.equal((await fetch(f.base + "/healthz")).status, 200);
+  const accounts = new Accounts(f.ai);
+  f.ai.plans = plans({});
+  async function create(plan: "individual" | "team") {
+    const user = { id: randomUUID(), email: randomUUID() + "@example.test" };
+    await f.pg.query("insert into auth.users values($1)", [user.id]);
+    const { id } = (await accounts.handle(user, "", {
+      action: "create",
+      name: plan,
+      plan,
+    })) as { id: string };
+    const get = () => f.db.tx(user.id, (q) => space(q, id));
+    const call = async () => f.ai.generate(await get(), user.id)!(prompt);
+    const read = async () => (await accounts.handle(user, id)) as any;
+    return { user, id, get, call, read };
+  }
+  return { ...f, accounts, create };
+}
+
+test("operator approval, scoped encryption, pinned managed transport and exact usage", async () => {
+  const master = randomBytes(32),
+    key = "sk-" + randomBytes(20).toString("hex");
+  const encrypted = seal(master, credentialScope, key);
+  assert.ok(!encrypted.includes(key));
+  assert.throws(() => decrypt(master, randomUUID(), encrypted));
+  const env = { MANAGED_SEALED_KEY: encrypted, MANAGED_MONTHLY_CENTS: "100" };
+  assert.equal(configuredManaged(env, master), undefined);
+  assert.equal(
+    configuredManaged({ ...env, MANAGED_MODE: "preview" }, master),
+    undefined,
+  );
+  const active = { ...env, MANAGED_MODE: "approved" };
+  assert.throws(() =>
+    configuredManaged({ ...active, MANAGED_MONTHLY_CENTS: "0" }, master),
+  );
+  assert.throws(() =>
+    configuredManaged({ ...active, MANAGED_SEALED_KEY: "" }, master),
+  );
+  assert.throws(() => configuredManaged(active, randomBytes(32)));
+  let sent = 0;
+  const managed = configuredManaged(active, master, async (url, opts) => {
+    assert.equal(url, "https://api.openai.com/v1/chat/completions");
+    assert.equal(
+      new Headers(opts?.headers).get("Authorization"),
+      "Bearer " + key,
+    );
+    assert.equal(opts?.redirect, "error");
+    assert.ok(opts?.signal);
+    const body = JSON.parse(String(opts?.body));
+    assert.equal(body.model, routes.compile.model);
+    assert.equal(body.max_completion_tokens, routes.compile.outputMax);
+    assert.equal(body.store, false);
+    sent++;
+    return Response.json({
+      model: body.model,
+      choices: [{ message: { content: "{}" } }],
+      usage: {
+        prompt_tokens: 50,
+        completion_tokens: 2,
+        total_tokens: 52,
+        prompt_tokens_details: { cached_tokens: 10 },
+      },
+    });
+  })!;
+  assert.deepEqual(
+    await managed.infer(prompt, routes.compile, new AbortController().signal),
+    {
+      model: routes.compile.model,
+      input: 50,
+      output: 2,
+      cached: 10,
+      content: "{}",
+    },
+  );
+  assert.equal(sent, 1);
+});
+
+test("both plans default to managed preview, mock routes compile skills and select agent evidence with isolated meters", async (t) => {
+  const f = await setup(t),
+    a = await f.create("individual"),
+    b = await f.create("team");
+  for (const w of [a, b]) {
+    const data = await w.read();
+    assert.equal(data.provider, "managed");
+    assert.equal(data.managedActive, false);
+    assert.equal(f.ai.generate(await w.get(), w.user.id), undefined);
+    assert.equal(data.managed.tokens, 0);
+  }
+  assert.throws(() =>
+    f.ai.config(a.id, { provider: "managed", model: "rogue" }),
+  );
+  assert.throws(() =>
+    f.ai.config(a.id, { provider: "managed", key: "user supplied key" }),
+  );
+  const called: string[] = [];
+  const { source, testCases, ...skill } = canonical(
+    { ...templates[0], id: "demo-0", version: 1, approved: true },
+    1,
+  );
+  f.ai.managed = {
+    routes,
+    monthlyCents: 500,
+    infer: async (p, r, signal) => {
+      called.push(r.model);
+      const usage = await fake(p, r, signal);
+      if (r.model === routes.compile.model)
+        return { ...usage, content: JSON.stringify(skill) };
+      assert.ok(p.data.includes("Payroll goes to Finance"));
+      return usage;
+    },
+  };
+  await f.engine.handle(a.user, a.id, "/api/commands", compile);
+  assert.equal((await a.get()).state.workspace.revisions[0].status, "Draft");
+  const brain = (body: unknown) =>
+    f.engine.handle(b.user, b.id, "/api/brain", body) as Promise<{
+      result: string;
+    }>;
+  const { result: id } = await brain({
+    action: "import",
+    file: { owner: "HR", title: "Policy", text: "Payroll goes to Finance." },
+  });
+  await brain({ action: "approve", id });
+  const job = await brain({
+    action: "submit",
+    key: randomUUID(),
+    kind: "Research brief",
+    team: "Auto",
+    request: "Payroll process",
+    useModel: true,
+  });
+  await brain({ action: "release", id: job.result });
+  assert.equal(await f.engine.tick(), true);
+  assert.equal(JSON.parse((await b.get()).state.jobs[0].body).status, "Review");
+  assert.deepEqual(called, [routes.compile.model, routes.evidence.model]);
+  const aa = await a.read(),
+    bb = await b.read();
+  assert.deepEqual(aa.managed, {
+    tokens: 110,
+    input: 100,
+    output: 10,
+    cached: 20,
+    nanos: 40500,
+    reserved: 0,
+    reservedNanos: 0,
+    uncertain: 0,
+  });
+  assert.equal(bb.managed.nanos, 8100);
+  assert.equal(aa.usage.ai, 1);
+  assert.equal(bb.usage.ai, 1);
+  assert.equal(
+    Number(
+      (await f.pg.query<any>("select nanos from neural.managed_total")).rows[0]
+        .nanos,
+    ),
+    48600,
+  );
+  assert.equal(
+    (
+      await f.db.tx(a.user.id, (q) =>
+        q("select * from neural.managed_calls where workspace=$1", [b.id]),
+      )
+    ).length,
+    0,
+  );
+  assert.equal(
+    (await f.db.tx(a.user.id, (q) => q("select * from neural.managed_total")))
+      .length,
+    0,
+  );
+  assert.ok(
+    !JSON.stringify(
+      (await f.pg.query("select * from neural.managed_calls")).rows,
+    ).includes("Payroll"),
+  );
+});
+
+test("concurrent calls cannot spend the same tokens or exceed workspace and platform caps", async (t) => {
+  const f = await setup(t),
+    a = await f.create("individual"),
+    b = await f.create("team");
+  function gate() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+  const started = gate(),
+    finish = gate();
+  let called = 0;
+  f.ai.managed = {
+    routes,
+    monthlyCents: 11,
+    infer: async (...args) => {
+      called++;
+      started.resolve();
+      await finish.promise;
+      return fake(...args);
+    },
+  };
+  f.ai.plans.individual.tokens = 403000;
+  const first = a.call();
+  await Promise.race([started.promise, first]);
+  try {
+    const current = await a.read();
+    assert.equal(current.managed.reserved, 403000);
+    assert.equal(current.managed.reservedNanos, 106000000);
+    await assert.rejects(a.call(), /token budget/);
+    f.ai.plans.individual.tokens = 1000000;
+    f.ai.plans.individual.managedCents = 11;
+    await assert.rejects(a.call(), /spending limit/);
+    await assert.rejects(b.call(), /capacity exhausted/);
+    assert.equal((await b.read()).usage.ai, undefined);
+    assert.equal((await a.read()).usage.ai, 1);
+    assert.equal(called, 1);
+  } finally {
+    finish.resolve();
+  }
+  await first;
+  assert.equal((await a.read()).managed.reserved, 0);
+  await b.call();
+  assert.equal(called, 2);
+  f.ai.plans.team.tokens = 0;
+  await assert.rejects(
+    f.engine.handle(b.user, b.id, "/api/commands", compile),
+    (e) => e instanceof Problem && e.status === 429,
+  );
+  assert.equal(called, 2);
+});
+
+test("timeouts and malformed meters keep holds, invalid JSON settles and future NeuralOS routes share enforcement", async (t) => {
+  const f = await setup(t),
+    a = await f.create("individual");
+  const tuned = { ...routes.compile, model: "ft:neuralos-compiler-v1" };
+  const managed: Managed = {
+    routes: { ...routes, compile: tuned },
+    monthlyCents: 500,
+    infer: async () => {
+      throw Error("timeout");
+    },
+  };
+  f.ai.managed = managed;
+  await assert.rejects(a.call(), /Managed AI request failed/);
+  managed.infer = async (...args) => ({ ...(await fake(...args)), output: -1 });
+  await assert.rejects(a.call(), /Managed AI request failed/);
+  managed.infer = async (...args) => ({
+    ...(await fake(...args)),
+    model: "unexpected-model",
+  });
+  await assert.rejects(a.call(), /Managed AI request failed/);
+  managed.infer = async (...args) => ({
+    ...(await fake(...args)),
+    content: "broken",
+  });
+  await assert.rejects(a.call(), /Managed AI request failed/);
+  const meter = (await a.read()).managed;
+  assert.equal(meter.uncertain, 3);
+  assert.equal(meter.nanos, 318040500);
+  assert.equal(meter.reserved, 1209000);
+  managed.infer = fake;
+  assert.deepEqual(await a.call(), { sources: [1] });
+  assert.ok(
+    (
+      await f.pg.query<any>("select model from neural.managed_calls")
+    ).rows.every((r) => r.model === tuned.model),
+  );
+  f.ai.plans.individual.managedCents = 32;
+  await assert.rejects(a.call(), /spending limit/);
+});

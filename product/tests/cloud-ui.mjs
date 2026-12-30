@@ -1,0 +1,78 @@
+import { chromium } from "playwright";
+import { fixture } from "./cloud-fixture.ts";
+import { plans } from "../server/cloud/db.ts";
+import assert from "node:assert/strict";
+const f = await fixture();
+f.ai.plans = plans({});
+const browser = await chromium.launch();
+const errors = [];
+try {
+  const p = await browser.newPage({ viewport: { width: 1250, height: 900 } });
+  p.setDefaultTimeout(10000);
+  p.on("pageerror", (e) => errors.push(e.message));
+  const click = (name) => p.getByRole("button", { name, exact: true }).click();
+  const label = (name) => p.getByLabel(name, { exact: true });
+  const snap = async (name) => {
+    if (process.env.CAPTURE)
+      await p.screenshot({
+        path: process.env.CAPTURE + "/" + name + ".png",
+        fullPage: true,
+      });
+  };
+  await p.goto(f.base);
+  await p.getByRole("heading", { name: "Sign in" }).waitFor();
+  await snap("sign-in");
+  await click("Create an account");
+  const credentials = async () => {
+    await label("Work email").fill("founder@example.test");
+    await label("Password").fill("demo-password-12345");
+  };
+  await credentials();
+  await click("Create account");
+  await label("Workspace name").fill("NeuralOS Studio");
+  await p.locator("select[name=plan]").selectOption("team");
+  await click("Create workspace");
+  await p.getByText("Agent actions").waitFor();
+  await p.getByText("Settings & billing").click();
+  await p.getByText("Billing & usage").waitFor();
+  await p.getByText("Managed tokens", { exact: false }).waitFor();
+  await p.getByText(/Managed AI preview uses server-side rules/).waitFor();
+  assert.equal(await label("Provider").inputValue(), "managed");
+  assert.equal(await label("Provider key").count(), 0);
+  await snap("billing");
+  await label("Provider").selectOption("offline");
+  await click("Save provider");
+  await p.getByText("Active · offline / Rules").waitFor();
+  await label("Provider").selectOption("managed");
+  await click("Save provider");
+  await p.getByText("Active · NeuralOS Managed AI").waitFor();
+  await label("Invite by email address").fill("team@example.test");
+  await click("Create invitation code");
+  await p.getByText("Copy this private code now").waitFor();
+  await click("Sign out");
+  await credentials();
+  await click("Sign in");
+  await click("NeuralOS Studio · team");
+  await click("Policy sources");
+  await click("Equipment loan policy");
+  await click("Compile draft");
+  await click("Approve & publish");
+  await click("Run simulation");
+  await p.locator(".result").getByText("READY").waitFor();
+  assert.deepEqual(errors, []);
+  console.log(
+    "Cloud UI passed signup, team creation, billing, invitation, login, publication and execution.",
+  );
+} catch (e) {
+  console.log(
+    errors,
+    (await browser.contexts()[0].pages()[0].locator("body").innerText()).slice(
+      0,
+      350,
+    ),
+  );
+  throw e;
+} finally {
+  await browser.close();
+  await f.close();
+}

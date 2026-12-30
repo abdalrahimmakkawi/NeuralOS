@@ -1,0 +1,64 @@
+name: Product verification
+on:
+  pull_request:
+    paths: ['product/**', 'render.yaml', '.github/workflows/product.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: product
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: product/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm run build:production
+      - run: npm test
+      - run: npm run benchmark
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npm run test:ui
+      - run: npm run test:cloud-ui
+      - run: docker build -t neuralos-ci .
+
+  local-supabase:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - run: npm ci --ignore-scripts
+        working-directory: product
+      - name: Verify against a disposable Supabase stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          supabase init --help >/dev/null
+          supabase init
+          mkdir -p supabase/migrations
+          cp "$GITHUB_WORKSPACE"/product/supabase/migrations/*.sql supabase/migrations/
+          supabase start --help >/dev/null
+          supabase start > "$RUNNER_TEMP/start.log"
+          supabase status --help >/dev/null
+          supabase status -o env > "$RUNNER_TEMP/local.env"
+          cd "$GITHUB_WORKSPACE/product"
+          node --env-file="$RUNNER_TEMP/local.env" tests/supabase-smoke.mjs

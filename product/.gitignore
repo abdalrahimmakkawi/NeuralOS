@@ -1,0 +1,14 @@
+data/
+.connector.env
+.integration.env
+supabase/.temp/
+supabase/.branches/
+*.sqlite*
+*.db*
+.env*
+!.env.example
+dist/
+node_modules/
+*.log
+!.env.cloud.example
+!.connector.env.example
