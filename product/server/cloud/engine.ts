@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { Workspace } from "../store.ts";
@@ -28,6 +29,7 @@ function binding(s: Space, ai: AI) {
 function hydrate(s: Space, ai: AI, actor: string | null) {
   const generate = ai.generate(s, actor, "evidence");
   const w = new Workspace(":memory:", ai.generate(s, actor, "compile"));
+  w.principal = actor ?? undefined;
   const b = new Brain(w, async (kind, request, quotes) => {
     requireThat(generate);
     const result = await generate({
@@ -136,8 +138,6 @@ export class Engine {
           requireThat(
             ["submit", "simulate", "evaluate", "import"].includes(action),
           );
-        if (action === "simulate" || action === "submit")
-          await charge(q, s.id, "runs", this.ai.plans[s.plan].runs);
       }
       requireThat(
         action !== "run",
@@ -146,6 +146,22 @@ export class Engine {
       );
       return s;
     });
+    if (path === "/api/ops" && raw === undefined) {
+      return this.ai.db.tx(u.id, async (q) => {
+        requireThat(role(await space(q, wid), u) !== "member");
+        const [jobs] = await q(
+          `select
+        count(*) filter(where status='ready')::int as ready,
+        count(*) filter(where status='running')::int as running,
+        count(*) filter(where status='running' and due<=now())::int as expired,
+        count(*) filter(where status='failed')::int as failed,
+        count(*) filter(where attempts>1)::int as retried
+        from neural.jobs where workspace=$1`,
+          [wid],
+        );
+        return { jobs };
+      });
+    }
     const { w, b } = hydrate(s, this.ai, u.id);
     try {
       const mode = w.generate ? "LLM" : "Offline";
@@ -225,7 +241,17 @@ export class Engine {
           "Request rejected. Check required fields, permissions, source evidence and approval status.",
         );
       }
-      if (mutates) {
+      const metered = action === "submit" || action === "simulate";
+      // A duplicate dispatch returns an existing ID and adds no effects.
+      const replay =
+        action === "submit"
+          ? s.state?.jobs.some((j: Job) => j.id === result)
+          : action === "simulate" &&
+            s.state?.workspace.runs.some(
+              (r: { id: string }) =>
+                r.id === (agent ? (result as { id: string }).id : result),
+            );
+      if (mutates && !replay) {
         if (action === "import" && typeof result === "string") {
           const text = brain
             ? await b.dispatch({ action: "source", id: result })
@@ -233,10 +259,24 @@ export class Engine {
           if (typeof text === "string")
             await this.archive(wid, result, text, u.id, token);
         }
+        if (action === "propose") {
+          // The correction transaction appends exactly one immutable document.
+          const revised = w.read().docs.at(-1);
+          requireThat(
+            revised?.approved &&
+              !s.state.workspace.docs.some(
+                (d: { id: string }) => d.id === revised.id,
+              ),
+            409,
+          );
+          await this.archive(wid, revised.id, revised.text, u.id, token);
+        }
         await this.ai.db.tx(u.id, async (q) => {
           const live = await space(q, wid, true);
           entitled(live);
           requireThat(role(live, u) === role(s, u));
+          if (metered)
+            await charge(q, live.id, "runs", this.ai.plans[live.plan].runs);
           await save(q, s, w);
           if (brain && action === "release") {
             const j = b.job(String(result));
@@ -276,7 +316,7 @@ export class Engine {
     });
     if (!claim) return false;
     const { workspace: wid, id, lease, attempts } = claim;
-    let finished: Job | undefined;
+    let original: Job | undefined, finished: Job | undefined;
     try {
       const s = await db.tx(null, (q) => space(q, wid));
       entitled(s);
@@ -291,6 +331,7 @@ export class Engine {
           ) &&
           (!claim.binding || binding(s, this.ai) === claim.binding)
         ) {
+          original = b.job(id);
           await b.execute(id);
           const job = b.job(id);
           if (job.status === "Review") {
@@ -308,7 +349,7 @@ export class Engine {
     await db.tx(null, async (q) => {
       const s = await space(q, wid, true);
       const [current] = await q(
-        "select id from neural.jobs where workspace=$1 and id=$2 and lease=$3 and status='running' for update",
+        "select id from neural.jobs where workspace=$1 and id=$2 and lease=$3 and status='running' and due>clock_timestamp() for update",
         [wid, id, lease],
       );
       if (!current) return;
@@ -316,12 +357,14 @@ export class Engine {
       try {
         const j = b.job(id);
         const valid =
+          Math.max(
+            +new Date(s.trial_until),
+            s.paid_until ? +new Date(s.paid_until) : 0,
+          ) > Date.now() &&
           (!claim.binding || binding(s, this.ai) === claim.binding) &&
           j.status === "Ready" &&
-          j.evidence.every((e) =>
-            b.sources().some((d) => d.id === e.id && d.status === "Current"),
-          );
-        if (!valid) finished = undefined;
+          b.current(j);
+        if (!valid || !isDeepStrictEqual(original, j)) finished = undefined;
         // An ambiguous managed response may already have incurred cost.
         const retry =
           !finished &&

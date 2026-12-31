@@ -1,15 +1,16 @@
+import { boundedJSON } from "./response.ts";
 import { z } from "zod";
 import { check } from "./core.ts";
 export const model = "qwen2.5-coder:7b";
 const endpoint = "http://127.0.0.1:11434/api/";
 export async function available() {
   try {
-    const data = (await (
+    const data = (await boundedJSON(
       await fetch(endpoint + "tags", {
         redirect: "error",
         signal: AbortSignal.timeout(1500),
-      })
-    ).json()) as { models: { name: string }[] };
+      }),
+    )) as { models: { name: string }[] };
     return data.models.some((x) => x.name === model);
   } catch {
     return false;
@@ -51,7 +52,7 @@ export const localWriter: Writer = async (kind, request, quotes) => {
     }),
   });
   check(r.ok, "The local model failed.");
-  const data = (await r.json()) as { message: { content: string } };
+  const data = (await boundedJSON(r)) as { message: { content: string } };
   const result = shape.parse(JSON.parse(data.message.content));
   check(
     result.sources.length > 0 &&

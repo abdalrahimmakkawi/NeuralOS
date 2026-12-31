@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
@@ -106,6 +107,8 @@ export function cloud(
   origin: string,
   verify: (token: string) => Promise<User>,
   payment?: ReturnType<typeof billing>,
+  trace: (line: string) => void = () => {},
+  workerReady: () => boolean = () => true,
 ) {
   const { ai } = engine;
   const accounts = new Accounts(ai, payment?.checkout);
@@ -127,6 +130,36 @@ export function cloud(
     requireThat(count <= max, 429, "Slow down and retry in one minute.");
   }
   return createServer(async (req, res) => {
+    const id = randomUUID(),
+      started = performance.now();
+    res.setHeader("X-Request-Id", id);
+    res.once("finish", () => {
+      const route =
+        [
+          "/api/state",
+          "/api/account",
+          "/api/brain",
+          "/api/commands",
+          "/api/ops",
+          "/connector",
+          "/stripe/webhook",
+          "/healthz",
+          "/livez",
+          "/readyz",
+          "/v1/simulations",
+          "/v1/brain",
+        ].find((p) => p === req.url) ??
+        (req.url?.startsWith("/v1/") ? "agent" : "other");
+      trace(
+        JSON.stringify({
+          event: "http",
+          id,
+          route,
+          status: res.statusCode,
+          ms: Math.round(performance.now() - started),
+        }),
+      );
+    });
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -142,7 +175,10 @@ export function cloud(
     };
     const path = req.url || "";
     try {
-      if (req.method === "GET" && path === "/healthz") {
+      if (req.method === "GET" && path === "/livez") return send({ ok: true });
+      if (req.method === "GET" && (path === "/healthz" || path === "/readyz")) {
+        if (path === "/readyz" && !workerReady())
+          return send({ ok: false }, 503);
         try {
           await ai.db.tx(null, (q) =>
             q(
@@ -224,10 +260,7 @@ export function cloud(
       if (e instanceof Problem) return send({ error: e.message }, e.status);
       if (e instanceof SyntaxError || e instanceof z.ZodError)
         return send({ error: "Invalid request." }, 422);
-      console.error(
-        "Cloud request failed",
-        e instanceof Error ? e.name : "unknown",
-      );
+      trace(JSON.stringify({ event: "request_failure", id }));
       send({ error: "Service unavailable." }, 503);
     }
   });
@@ -269,7 +302,16 @@ if (import.meta.main) {
     env.STRIPE_TEST_KEY,
     env.STRIPE_TEST_WEBHOOK_SECRET,
   );
-  const server = cloud(engine, pub, origin.origin, verify, payments);
+  let lastTick = Date.now();
+  const server = cloud(
+    engine,
+    pub,
+    origin.origin,
+    verify,
+    payments,
+    (line) => console.log(line),
+    () => !lastFailure && Date.now() - lastTick < 120000,
+  );
   let busy = false;
   let lastFailure = "";
   const timer = setInterval(async () => {
@@ -277,13 +319,12 @@ if (import.meta.main) {
     busy = true;
     try {
       await engine.tick();
+      lastTick = Date.now();
       lastFailure = "";
-    } catch (error) {
-      const code = String((error as { code?: string })?.code || "UNKNOWN");
-      const diagnostic = /^[A-Z0-9_]{2,50}$/.test(code) ? code : "UNKNOWN";
-      if (lastFailure !== diagnostic)
-        console.error("Worker unavailable", diagnostic);
-      lastFailure = diagnostic;
+    } catch {
+      if (!lastFailure)
+        console.error(JSON.stringify({ event: "worker_unavailable" }));
+      lastFailure = "failed";
     } finally {
       busy = false;
     }

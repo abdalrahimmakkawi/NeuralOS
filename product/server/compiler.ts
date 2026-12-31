@@ -1,3 +1,4 @@
+import { boundedJSON } from "./response.ts";
 import { Problem } from "./cloud/errors.ts";
 import { z } from "zod";
 import {
@@ -42,7 +43,7 @@ export function provider(env: NodeJS.ProcessEnv): Generate | undefined {
       }),
     });
     check(response.ok, "Provider rejected request.");
-    const body = (await response.json()) as {
+    const body = (await boundedJSON(response)) as {
       choices: [{ message: { content: string } }];
     };
     return JSON.parse(body.choices[0].message.content);

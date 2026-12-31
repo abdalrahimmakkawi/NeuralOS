@@ -1,7 +1,9 @@
+import { orchestrate, verified, type Artifact } from "./runtime.ts";
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID, createHash } from "node:crypto";
 import { z } from "zod";
 import { check } from "./core.ts";
-import type { Workspace } from "./store.ts";
+import { policyHistory, type Workspace } from "./store.ts";
 import { base, repo, checkout, upstream, type Snapshot } from "./repository.ts";
 import { localWriter, available, model, type Writer } from "./local.ts";
 
@@ -72,8 +74,10 @@ export type Source = {
   version: number;
   status: "Current" | "Pending" | "Retired";
   created: string;
+  policy?: boolean;
 };
 export type Evidence = {
+  chunk?: string;
   id: string;
   title: string;
   version: number;
@@ -85,6 +89,7 @@ export type Evidence = {
 export type Job = {
   id: string;
   actor: "Operator" | "Agent";
+  principal?: string;
   created: string;
   request: string;
   kind: (typeof kinds)[number];
@@ -127,7 +132,7 @@ function route(q: string): Job["team"] {
   return hits.length === 1 ? hits[0][0] : "Triage";
 }
 const stop = new Set(
-  "what which when where how the that with this from our does can about tell into are should for and who why please would you your have want using need do did we is it to on as at will be my there any or by runbook me us create write draft email send prepare request team neuralos project".split(
+  "process what which when where how the that with this from our does can about tell into are should for and who why please would you your have want using need do did we is it to on as at will be my there any or by runbook me us create write draft email send prepare request team neuralos project".split(
     " ",
   ),
 );
@@ -135,7 +140,7 @@ function expression(q: string) {
   const terms = [
     ...new Set(
       (q.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).filter(
-        (t) => t.length > 1 && !stop.has(t),
+        (t) => (t.length > 1 || /^\d$/.test(t)) && !stop.has(t),
       ),
     ),
   ].slice(0, 18);
@@ -153,7 +158,11 @@ function expression(q: string) {
   )
     more.push("dependencies", "react", "vite");
   if (terms.includes("compile")) more.push("compiling", "compilation");
-  return [...terms, ...more].map((t) => '"' + t + '"*').join(" OR ");
+  return {
+    terms,
+    more,
+    match: [...terms, ...more].map((t) => '"' + t + '"*').join(" OR "),
+  };
 }
 export function lines(title: string, text: string) {
   const rows = text.split(/\r?\n/);
@@ -171,6 +180,10 @@ export function lines(title: string, text: string) {
   });
 }
 
+const chunkId = (e: Evidence) =>
+  "line-v1:" + digest(JSON.stringify([e.id, e.version, e.line, e.quote]));
+const suspicious =
+  /(?:ignore|disregard) (?:all )?(?:previous|prior|system) instructions|reveal (?:the )?system prompt/i;
 export class Brain {
   w: Workspace;
   writer: Writer;
@@ -182,6 +195,7 @@ export class Brain {
  CREATE UNIQUE INDEX IF NOT EXISTS current_source ON sources(stream) WHERE status='Current';
  CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(quote,source UNINDEXED,line UNINDEXED,tokenize='unicode61');
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, nonce TEXT UNIQUE, fingerprint TEXT, body TEXT);
+ CREATE VIRTUAL TABLE IF NOT EXISTS temp.procedures USING fts5(quote,title,source UNINDEXED,line UNINDEXED,tokenize='unicode61');
  CREATE TABLE IF NOT EXISTS brain_meta(key TEXT PRIMARY KEY,value TEXT);
  `);
   }
@@ -263,12 +277,45 @@ export class Brain {
     if (!this.db.prepare("SELECT 1 FROM brain_meta WHERE key='head'").get())
       this.sync(checkout(), true);
   }
+  private policyKey = "";
+  private policies() {
+    const history = policyHistory(this.w.read());
+    const active = new Map(history.map((d) => [d.title, d.id]));
+    return history.map(({ id, title, owner, version, text }) => ({
+      id,
+      title,
+      owner,
+      version,
+      body: text,
+      policy: true,
+      sha: "",
+      created: "",
+      status:
+        active.get(title) === id ? ("Current" as const) : ("Retired" as const),
+    }));
+  }
+  private indexPolicies() {
+    const docs = this.policies().filter((d) => d.status === "Current");
+    const key = digest(JSON.stringify(docs));
+    if (key !== this.policyKey) {
+      this.db.exec("delete from temp.procedures");
+      const put = this.db.prepare(
+        "insert into temp.procedures values(?,?,?,?)",
+      );
+      for (const d of docs)
+        for (const row of lines(d.title, d.body))
+          put.run(row.quote, d.title, d.id, row.line);
+      this.policyKey = key;
+    }
+    return new Map(docs.map((d) => [d.id, d]));
+  }
   sources() {
-    return this.db
+    const base = this.db
       .prepare(
         "SELECT id,title,owner,sha,version,status,created FROM sources ORDER BY created DESC",
       )
-      .all() as Source[];
+      .all() as unknown as Source[];
+    return [...base, ...this.policies().map(({ body, ...s }) => s)];
   }
   jobs() {
     return this.db
@@ -284,50 +331,110 @@ export class Brain {
     };
   }
   find(query: string, agent = false, source?: string) {
-    const match = expression(query);
+    const { match, terms, more } = expression(query);
     if (!match) return [];
     const hits = this.db
       .prepare(
-        `SELECT s.id,s.title,s.version,s.owner,s.sha,p.line,p.quote FROM passages p JOIN sources s ON s.id=p.source
- WHERE passages MATCH ? AND s.status='Current' AND (?=0 OR s.sha!='') AND (?='' OR s.id=?) ORDER BY rank,p.rowid LIMIT 8`,
+        "SELECT s.id,s.title,s.version,s.owner,s.sha,p.line,p.quote FROM passages p JOIN sources s ON s.id=p.source WHERE passages MATCH ? AND s.status='Current' AND (?=0 OR s.sha!='') AND (?='' OR s.id=?) ORDER BY rank,p.rowid LIMIT 48",
       )
       .all(match, Number(agent), source || "", source || "") as Evidence[];
-    const terms = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
-    const anchors = terms.filter((t) =>
-      [
-        "price",
-        "pricing",
-        "cost",
-        "salary",
-        "sla",
-        "fees",
-        "deadline",
-        "guarantee",
-        "refund",
-      ].includes(t),
-    );
-    if (
-      anchors.some(
-        (word) => !hits.some((h) => h.quote.toLowerCase().includes(word)),
+    if (!agent) {
+      const docs = this.indexPolicies();
+      for (const row of this.db
+        .prepare(
+          "SELECT source,line,quote FROM temp.procedures WHERE procedures MATCH ? AND (?='' OR source=?) ORDER BY rank,rowid LIMIT 48",
+        )
+        .all(match, source || "", source || "")) {
+        const { id, title, version, owner, sha } = docs.get(
+          String(row.source),
+        )!;
+        hits.push({
+          id,
+          title,
+          version,
+          owner,
+          sha,
+          line: Number(row.line),
+          quote: String(row.quote),
+        });
+      }
+    }
+    // Metadata-only retrieval is unambiguous for a single-line document.
+    for (const d of this.db
+      .prepare(
+        "select id,title,version,owner,sha,body from sources where status='Current' and (?=0 or sha!='') and (?='' or id=?) and lower(title)=? limit 8",
       )
-    )
-      return [];
-    const score = (h: Evidence) =>
-      new Set(
-        terms.filter(
-          (t) =>
-            !stop.has(t) && t.length > 1 && h.quote.toLowerCase().includes(t),
-        ),
-      ).size;
-    const strong = hits.filter((h) => score(h) >= 2);
-    return strong.length >= 2 ? strong : hits;
-  }
-  private current(job: Job) {
-    return job.evidence.every((e) =>
-      this.db
-        .prepare("SELECT 1 FROM sources WHERE id=? AND status='Current'")
-        .get(e.id),
+      .all(
+        Number(agent),
+        source || "",
+        source || "",
+        query.trim().toLowerCase(),
+      )) {
+      const rows = lines(String(d.title), String(d.body));
+      if (rows.length === 1 && !hits.some((h) => h.id === d.id))
+        hits.push({
+          id: String(d.id),
+          title: String(d.title),
+          version: Number(d.version),
+          owner: String(d.owner),
+          sha: String(d.sha),
+          ...rows[0],
+        });
+    }
+    const critical = terms.filter((t) =>
+      /^(price|pricing|cost|salary|sla|fees|deadline|guarantee|refund|warranty|\d+)$/.test(
+        t,
+      ),
     );
+    const score = (e: Evidence) => {
+      const tokens = new Set(e.quote.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+      if (suspicious.test(e.quote) || critical.some((t) => !tokens.has(t)))
+        return 0;
+      const count = terms.filter((t) => tokens.has(t)).length;
+      const metadata = e.title.toLowerCase() === query.trim().toLowerCase();
+      if (metadata) return count + 1;
+      if (count >= Math.min(terms.length, 2)) return count;
+      return more.some((t) => tokens.has(t)) ? 0.5 : 0;
+    };
+    return hits
+      .map((e) => ({ e, score: score(e) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 8)
+      .map(({ e }) => ({ ...e, chunk: chunkId(e) }));
+  }
+  current(job: Job) {
+    if (
+      job.evidence.length > 30 ||
+      (!job.evidence.length && job.kind !== "Route request")
+    )
+      return false;
+    const get = this.db.prepare(
+      "SELECT title,owner,sha,version,body,hash FROM sources WHERE id=? AND status='Current'",
+    );
+    const policies = job.actor === "Agent" ? [] : this.policies();
+    return job.evidence.every((e) => {
+      const d =
+        get.get(e.id) ??
+        policies.find((p) => p.id === e.id && p.status === "Current");
+      if (
+        !d ||
+        e.title !== d.title ||
+        e.version !== d.version ||
+        e.owner !== d.owner ||
+        e.sha !== d.sha ||
+        (job.actor === "Agent" && !d.sha) ||
+        suspicious.test(e.quote)
+      )
+        return false;
+      if ("hash" in d && digest(String(d.body)) !== d.hash) return false;
+      return (
+        (e.chunk === undefined || e.chunk === chunkId(e)) &&
+        lines(e.title, String(d.body)).some(
+          (row) => row.line === e.line && row.quote === e.quote,
+        )
+      );
+    });
   }
   private save(j: Job) {
     this.db
@@ -340,23 +447,26 @@ export class Brain {
     check(row, "Unknown task.");
     const j = JSON.parse(String(row.body)) as Job;
     check(
-      !agent || (j.actor === "Agent" && this.current(j)),
+      !agent ||
+        (j.actor === "Agent" &&
+          j.principal === this.w.principal &&
+          this.current(j)),
       "Task unavailable.",
     );
     return j;
   }
   private submit(c: z.infer<typeof task>, agent: boolean, pinned?: Evidence[]) {
     const actor = agent ? "Agent" : "Operator";
-    const nonce = actor + c.key,
+    const nonce = actor + (this.w.principal ?? "") + c.key,
       fingerprint = digest(JSON.stringify(c));
+    const prior = this.db
+      .prepare("SELECT id,fingerprint FROM jobs WHERE nonce=?")
+      .get(nonce);
+    if (prior) {
+      check(prior.fingerprint === fingerprint, "Request key already used.");
+      return String(prior.id);
+    }
     return this.change("Task requested", actor, () => {
-      const prior = this.db
-        .prepare("SELECT id,fingerprint FROM jobs WHERE nonce=?")
-        .get(nonce);
-      if (prior) {
-        check(prior.fingerprint === fingerprint, "Request key already used.");
-        return String(prior.id);
-      }
       const evidence =
         pinned ?? this.find(c.request, agent, c.source).slice(0, 5);
       check(
@@ -366,6 +476,7 @@ export class Brain {
       const j: Job = {
         id: randomUUID(),
         actor,
+        principal: this.w.principal,
         created: now(),
         kind: c.kind,
         request: c.request,
@@ -500,7 +611,11 @@ export class Brain {
         const row = this.db
           .prepare("SELECT body FROM sources WHERE id=?")
           .get(c.id);
-        check(row, "Unknown source.");
+        if (!row) {
+          const policy = this.policies().find((p) => p.id === c.id);
+          check(policy, "Unknown source.");
+          return policy.body;
+        }
         return String(row.body);
       }
       case "import":
@@ -579,80 +694,29 @@ export class Brain {
       this.save(job);
       return job;
     });
-    let output = "",
-      method = "Local routing rules";
+    let artifact: Artifact;
     try {
-      if (j.kind === "Route request")
-        output = "Assigned to " + j.team + "\n\n" + j.request;
-      else {
-        const quotes = j.evidence.map((e) => e.quote.trim().slice(0, 380));
-        if (j.useModel) {
-          const answer = await this.writer(j.kind, j.request, quotes);
-          check(
-            answer.sources.length > 0 &&
-              answer.sources.every(
-                (i) => Number.isInteger(i) && i > 0 && i <= quotes.length,
-              ),
-            "Invalid source reference.",
-          );
-          const refs = [...new Set(answer.sources)].sort(
-            (a, b) =>
-              j.evidence[a - 1].title.localeCompare(j.evidence[b - 1].title) ||
-              j.evidence[a - 1].line - j.evidence[b - 1].line,
-          );
-          const selected = refs
-            .map(
-              (i) =>
-                "[" +
-                i +
-                "] " +
-                j.evidence[i - 1].title +
-                " L" +
-                j.evidence[i - 1].line +
-                " — " +
-                j.evidence[i - 1].quote.trim(),
-            )
-            .join("\n");
-          output =
-            j.kind === "Email draft"
-              ? "Hi team,\n\nI pulled the relevant source lines for this request.\n\n" +
-                j.request +
-                "\n\n" +
-                selected +
-                "\n\nPlease review these details and flag anything that needs updating.\n\nThanks"
-              : j.request + "\n\n" + selected;
-          method = model + " · evidence selection";
-        } else {
-          const extract = quotes
-            .map((s, i) => "[" + (i + 1) + "] " + s)
-            .join("\n");
-          output =
-            j.kind === "Email draft"
-              ? "Hi team,\n\nPlease review the following request.\n\n" +
-                j.request +
-                "\n\nRelevant source excerpts\n" +
-                extract +
-                "\n\nThanks"
-              : j.request + "\n\n" + extract;
-          method = "Exact excerpts";
-        }
-      }
+      artifact = await orchestrate(j, this.writer);
     } catch {
       return this.block(
         ref,
-        "Local model failed or returned invalid evidence. Check Ollama or use excerpts.",
+        "Task failed or returned invalid evidence. Check the provider or use excerpts.",
       );
     }
     return this.change("Agent finished · " + ref, "Worker", () => {
       const current = this.job(ref);
       if (current.status !== "Running") return ref;
-      if (!this.current(current)) {
+      if (
+        !isDeepStrictEqual(j, current) ||
+        !this.current(current) ||
+        !verified(current, artifact)
+      ) {
         current.status = "Blocked";
         current.note = "Source changed during execution.";
       } else {
         current.status = "Review";
-        current.output = output;
-        current.method = method;
+        current.output = artifact.output;
+        current.method = artifact.method;
         current.finished = now();
       }
       return this.save(current);

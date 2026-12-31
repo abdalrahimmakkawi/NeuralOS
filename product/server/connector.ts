@@ -1,3 +1,4 @@
+import { boundedJSON } from "./response.ts";
 // Run only on the user's machine. No listener, dynamic host, redirects or tools.
 import { z } from "zod";
 const origin = new URL(process.env.NEURALOS_ORIGIN ?? "");
@@ -17,7 +18,7 @@ async function post(url: string, body: unknown, remote: boolean) {
     body: JSON.stringify(body),
   });
   if (!r.ok) throw Error("Request failed");
-  return await r.json();
+  return await boundedJSON(r);
 }
 const cloud = (body: unknown) => post(origin.origin + "/connector", body, true);
 for (;;) {

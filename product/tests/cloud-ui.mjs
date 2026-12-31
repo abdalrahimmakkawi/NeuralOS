@@ -1,3 +1,4 @@
+import { POLICY_V1, POLICY_V2 } from "../baseline/engine.mjs";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
 import { fixture } from "./cloud-fixture.ts";
@@ -63,14 +64,52 @@ try {
   await click("Sign in");
   await click("NeuralOS Studio · team");
   await click("Policy sources");
-  await click("Equipment loan policy");
+  await click("Import source");
+  await label("Source name").fill("Synthetic field kit loans");
+  await label("Owner").fill("Synthetic IT");
+  await p.locator("textarea").fill(POLICY_V1);
+  await click("Import for review");
+  await click("Authorize source");
+  await p.getByRole("button", { name: "Compile draft" }).waitFor();
+  await click("Close");
+  const search = async (days) => {
+    await click("Company Brain");
+    await label("Search company knowledge").fill("manager approval");
+    await click("Search");
+    await p
+      .getByText("Require manager approval above " + days + " days.", {
+        exact: true,
+      })
+      .waitFor();
+    await click("[1] Synthetic field kit loans · L5");
+    await p
+      .locator("pre")
+      .filter({ hasText: "approval above " + days + " days." })
+      .waitFor();
+    await click("Close");
+  };
+  await search(7);
+  await click("Policy sources");
+  await click("Synthetic field kit loans");
   await click("Compile draft");
   await click("Approve & publish");
   await click("Run simulation");
   await p.locator(".result").getByText("READY").waitFor();
+  await click("Propose correction");
+  await label("Correction note").fill("Manager above five days");
+  await p.getByLabel("Expected outcome").selectOption("MANAGER_REVIEW");
+  await p.locator("textarea").fill(POLICY_V2);
+  await click("Authorize & propose draft");
+  await p.getByText("Correction v2").waitFor();
+  await click("Approve & publish");
+  await click("Run simulation");
+  await p.locator(".result").getByText("MANAGER_REVIEW").waitFor();
+  await click("Approve this run");
+  await p.locator(".result").getByText("READY").waitFor();
+  await search(5);
   assert.deepEqual(errors, []);
   console.log(
-    "Cloud UI passed signup, team creation, billing, invitation, login, publication and execution.",
+    "Cloud UI passed signup, team creation, billing, invitation, login, procedure indexing, publication, execution, correction and human gate.",
   );
 } catch (e) {
   console.log(

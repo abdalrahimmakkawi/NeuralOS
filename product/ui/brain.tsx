@@ -736,7 +736,7 @@ export function Intelligence({
           </pre>
           {problem}
           <div className="bar right">
-            {source.status !== "Retired" && (
+            {!source.policy && source.status !== "Retired" && (
               <button
                 disabled={busy}
                 onClick={() => {

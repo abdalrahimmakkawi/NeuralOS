@@ -1,3 +1,4 @@
+import { boundedJSON } from "../response.ts";
 import { z } from "zod";
 import {
   audit,
@@ -126,7 +127,7 @@ export function configuredManaged(
               .optional(),
           }),
         })
-        .parse(await response.json());
+        .parse(await boundedJSON(response));
       const usage = result.usage;
       requireThat(
         usage.total_tokens === usage.prompt_tokens + usage.completion_tokens,

@@ -1,3 +1,4 @@
+import { procedure } from "./procedure.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, randomBytes } from "node:crypto";
@@ -55,6 +56,16 @@ test("SaaS HTTP lifecycle, actual PostgreSQL policies, quotas, worker recovery a
     };
     return { call, id: user.id, email };
   }
+  for (const p of ["/livez", "/readyz", "/healthz"]) {
+    const result = await fetch(f.base + p);
+    assert.equal(result.status, 200);
+    assert.match(result.headers.get("X-Request-Id")!, /^[a-f0-9-]{36}$/);
+  }
+  await fetch(f.base + "/v1/tasks/SECRET?raw=SECRET", {
+    headers: { Authorization: "Bearer SECRET" },
+  });
+  assert(f.traces.length >= 4);
+  assert(!f.traces.join("").includes("SECRET"));
   const a = await login("owner@example.test"),
     b = await login("member@example.test"),
     c = await login("outsider@example.test"),
@@ -147,15 +158,24 @@ test("SaaS HTTP lifecycle, actual PostgreSQL policies, quotas, worker recovery a
   await a.call(id, review, api);
   const skill = await b.call(id, undefined, "/v1/skills/equipment-loan");
   assert.equal(skill.version, 1);
-  const run = await b.call(
-    id,
-    {
-      id: skill.id,
-      version: 1,
-      tool: skill.allowedTools[0],
-      input: { employee: "A", asset: "B", days: 2, available: true },
-    },
-    "/v1/simulations",
+  const payload = {
+    key: randomUUID(),
+    id: skill.id,
+    version: 1,
+    tool: skill.allowedTools[0],
+    input: { employee: "A", asset: "B", days: 2, available: true },
+  };
+  const run = await b.call(id, payload, "/v1/simulations");
+  assert.deepEqual(await b.call(id, payload, "/v1/simulations"), run);
+  await b.call(id, { ...payload, tool: "forged" }, "/v1/simulations", 422);
+  await a.call(id, undefined, "/v1/simulations/" + run.id, 404);
+  assert.equal(
+    Number(
+      (
+        await f.pg.query("select count from neural.usage where metric='runs'")
+      ).rows.map((x: any) => x.count)[0],
+    ),
+    1,
   );
   assert.equal(run.result.outcome, "READY");
   await c.call(other, undefined, "/v1/skills/equipment-loan", 404);
@@ -289,6 +309,42 @@ test("SaaS HTTP lifecycle, actual PostgreSQL policies, quotas, worker recovery a
   );
   assert.equal(aborted.status, "Cancelled");
   assert.equal(aborted.output, undefined);
+  f.ai.plans.team.ai = 6;
+  const expired = await submit();
+  f.ai.mock = async () => {
+    await f.pg.query(
+      "update neural.jobs set due=now()-interval '1 second' where id=$1",
+      [expired],
+    );
+    return { sources: [1] };
+  };
+  await f.engine.tick();
+  const late = (await a.call(id, undefined, brain)).jobs.find(
+    (j: any) => j.id === expired,
+  );
+  assert.equal(late.output, undefined);
+  assert.equal((await a.call(id, undefined, "/api/ops")).jobs.expired, 1);
+  f.ai.mock = async () => ({ sources: [1] });
+  await f.engine.tick();
+  assert.equal(
+    (await a.call(id, undefined, brain)).jobs.find((j: any) => j.id === expired)
+      .status,
+    "Review",
+  );
+  const ops = await a.call(id, undefined, "/api/ops");
+  assert.equal(ops.jobs.retried, 2);
+  assert.equal(ops.jobs.failed, 1);
+  await b.call(id, undefined, "/api/ops", 403);
+  await c.call(id, undefined, "/api/ops", 403);
+  assert(!/Payroll|example.test/i.test(f.traces.join("")));
+  f.ai.plans.team.runs = 6;
+  await b.call(id, { ...payload, key: randomUUID() }, "/v1/simulations", 429);
+  assert.deepEqual(await b.call(id, payload, "/v1/simulations"), run);
+  const documents = await procedure(c.call, other, a.call, id);
+  for (const document of documents)
+    assert(
+      f.archived.some((path) => path.endsWith(other + "/" + document + ".txt")),
+    );
   await a.call(id, { action: "remove", user: b.id });
   await b.call(id, undefined, brain, 403);
   await f.pg.query(
@@ -300,6 +356,18 @@ test("SaaS HTTP lifecycle, actual PostgreSQL policies, quotas, worker recovery a
   closed = true;
   const reopened = await postgres(location);
   try {
+    const snapshot = await reopened.db.tx(c.id, (q) => space(q, other));
+    assert.equal(snapshot.state.workspace.revisions.length, 2);
+    assert.equal(snapshot.state.workspace.runs.length, 3);
+    const restored = snapshot.state.workspace;
+    assert.equal(restored.revisions[0].status, "Published");
+    assert.equal(restored.revisions[0].skill.source.id, documents[0]);
+    assert(
+      restored.audit.some(
+        (entry: { event: string; object: string }) =>
+          entry.event === "Published" && entry.object === "equipment-loan v1",
+      ),
+    );
     const saved = await reopened.db.tx(a.id, (q) => space(q, id));
     assert.equal(saved.state.workspace.revisions[0].status, "Published");
     assert.equal(saved.state.workspace.runs.length, 1);
@@ -311,7 +379,7 @@ test("SaaS HTTP lifecycle, actual PostgreSQL policies, quotas, worker recovery a
           ]),
         )
       ).length,
-      1,
+      2,
     );
   } finally {
     await reopened.pg.close();

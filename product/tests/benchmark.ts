@@ -96,6 +96,9 @@ console.log(
   live ? "Live model comparison" : "Offline deterministic comparison",
 );
 const w = new Workspace(":memory:", generate);
+const durations: number[] = [];
+let gates = 0,
+  toolChecks = 0;
 let rawHits = 0,
   hits = 0,
   total = 0,
@@ -109,12 +112,29 @@ for (const [i, id] of ids.entries()) {
   for (const [changes, expected] of cases[id]) {
     const input = { ...samples[id], ...changes };
     const label = await compare(text, structuredClone(input));
+    const start = performance.now();
     const { result } = w.execute({
       id,
       version: 1,
       tool: registry[id].tool,
       input: structuredClone(input),
     });
+    durations.push(performance.now() - start);
+    assert.equal(result.externalActions, 0);
+    // A zero duration is rejected by the input contract. The source
+    // only supplies upper bounds, so attributing this to a line is false.
+    if (id === "equipment-loan" && input.days === 0)
+      assert.deepEqual(result.citations, []);
+    else assert(result.citations.length > 0);
+    if (expected.endsWith("_REVIEW")) {
+      assert.equal(result.preview, null);
+      gates++;
+    }
+    if (["READY", "IT", "Finance", "STANDARD"].includes(expected)) {
+      assert.equal(result.preview?.tool, registry[id].tool);
+      assert.equal(result.preview?.decision, expected);
+    } else assert.equal(result.preview, null);
+    toolChecks++;
     plain += Number(label === expected);
     compiled += Number(result.outcome === expected);
     total++;
@@ -143,6 +163,14 @@ console.log(
   quotes,
 );
 assert.equal(hits, total);
+durations.sort((a, b) => a - b);
+console.log({
+  toolChecks,
+  gates,
+  p50ms: durations[Math.ceil(total * 0.5) - 1],
+  p95ms: durations[Math.ceil(total * 0.95) - 1],
+  ...(live ? {} : { inferenceUSD: 0 }),
+});
 const id = ids[0],
   input = samples[id],
   tool = registry[id].tool;

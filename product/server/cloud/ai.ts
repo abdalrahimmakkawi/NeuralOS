@@ -1,3 +1,4 @@
+import { boundedJSON } from "../response.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { seal, decrypt } from "./keys.ts";
 import { reserve, runManaged, type Managed, type Purpose } from "./managed.ts";
@@ -161,7 +162,7 @@ export class AI {
           }),
         });
         requireThat(r.ok, 502);
-        const response = (await r.json()) as {
+        const response = (await boundedJSON(r)) as {
           choices: [{ message: { content: string } }];
         };
         return JSON.parse(response.choices[0].message.content);

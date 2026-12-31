@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -28,6 +29,8 @@ type Revision = {
   mode: string;
 };
 type Run = {
+  key?: string;
+  principal?: string;
   actor: string;
   id: string;
   skill: Id;
@@ -48,6 +51,7 @@ const key = z.string().min(1).max(120);
 const target = { id: z.enum(ids), version: z.number().int().positive() };
 export const execution = z.strictObject({
   ...target,
+  key: z.uuid().optional(),
   tool: key,
   input: z.record(
     z.string().max(40),
@@ -82,8 +86,29 @@ export function latest(state: State, id: Id) {
     (r) => r.skill.id === id && r.status === "Published",
   );
 }
+// An ordinary authorization takes effect immediately. Proposed corrections
+// stay isolated until publication and never displace a source on rejection.
+export function policyHistory(s: State) {
+  const withheld = new Set(
+    s.revisions
+      .filter((r) => r.correction && r.status !== "Published")
+      .map((r) => r.skill.source.id),
+  );
+  return s.docs.filter(
+    (d) => d.approved && !withheld.has(d.id) && !d.id.startsWith("demo-"),
+  );
+}
+function assertFresh(s: State, doc: Doc) {
+  check(
+    !policyHistory(s).some(
+      (d) => d.title === doc.title && d.version > doc.version,
+    ),
+    "Source superseded. Review the current procedure.",
+  );
+}
 export class Workspace implements AgentPort {
   db: DatabaseSync;
+  principal?: string;
   generate?: Generate;
   constructor(file: string, generate?: Generate) {
     this.generate = generate;
@@ -130,25 +155,52 @@ export class Workspace implements AgentPort {
   }
   outcome(id: string) {
     const s = this.read();
-    const run = s.runs.find((r) => r.id === id && r.actor === "Agent");
+    const run = s.runs.find(
+      (r) =>
+        r.id === id && r.actor === "Agent" && r.principal === this.principal,
+    );
     check(run, "Unknown agent request.");
     return s.runs.find((r) => r.reviewOf === run.id) ?? run;
   }
   retrieve(id: Id) {
-    const r = latest(this.read(), id);
+    const s = this.read();
+    const r = latest(s, id);
     check(r, "No published skill.");
+    assertFresh(s, documentFor(s, r.skill));
     return r.skill;
   }
   execute(request: z.infer<typeof execution>, actor = "Agent") {
-    const { id, version, input, tool } = execution.parse(request);
+    const { id, version, input, tool, key } = execution.parse(request);
     return this.write((s) => {
+      if (key) {
+        const prior = s.runs.find(
+          (r) =>
+            !r.reviewOf &&
+            r.actor === actor &&
+            r.principal === this.principal &&
+            r.key === key,
+        );
+        if (prior) {
+          check(
+            prior.skill === id &&
+              prior.version === version &&
+              prior.tool === tool &&
+              isDeepStrictEqual(prior.input, input),
+            "Request key already used.",
+          );
+          return prior;
+        }
+      }
       const rev = latest(s, id);
       check(
         rev?.skill.version === version,
         "Only the current published version can run.",
       );
+      assertFresh(s, documentFor(s, rev.skill));
       const run = {
         actor,
+        ...(key ? { key } : {}),
+        ...(this.principal ? { principal: this.principal } : {}),
         id: randomUUID(),
         skill: id,
         version,
@@ -182,6 +234,15 @@ export class Workspace implements AgentPort {
       if (c.action === "compile") {
         const d = before.docs.find((x) => x.id === c.document);
         check(d, "Unknown source.");
+        check(
+          !before.revisions.some(
+            (r) =>
+              r.correction &&
+              r.skill.source.id === d.id &&
+              r.status !== "Published",
+          ),
+          "Unpublished corrections must follow the original review.",
+        );
         doc = d;
       } else {
         check(run && !run.reviewOf, "Select an original simulation.");
@@ -191,6 +252,7 @@ export class Workspace implements AgentPort {
           "Run the latest version first.",
         );
         const source = documentFor(before, active.skill);
+        assertFresh(before, source);
         check(
           c.text !== source.text && run.result.outcome !== c.expected,
           "Change the source and select a different expected decision.",
@@ -213,6 +275,7 @@ export class Workspace implements AgentPort {
           "Stale draft. Retry.",
         );
         const active = latest(s, id);
+        if (run && active) assertFresh(s, documentFor(s, active.skill));
         check(
           !active || active.skill.source.id !== doc.id,
           "Source already published.",
@@ -286,6 +349,7 @@ export class Workspace implements AgentPort {
           live?.skill.version === run.version,
           "Version changed. Run again.",
         );
+        assertFresh(s, documentFor(s, live.skill));
         const id = randomUUID();
         run.resolvedBy = id;
         const result =
@@ -334,6 +398,7 @@ export class Workspace implements AgentPort {
             results.every((r) => r.pass),
             "Regression failed. Publication blocked.",
           );
+          assertFresh(s, doc);
           rev.status = "Published";
         } else rev.status = "Rejected";
         log(s, rev.status, ref);

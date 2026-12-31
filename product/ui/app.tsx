@@ -748,6 +748,7 @@ function App({ access }: { access?: Access }) {
                   act(
                     {
                       action: "simulate",
+                      key: crypto.randomUUID(),
                       id: skill.id,
                       version: skill.version,
                       tool: skill.allowedTools[0],

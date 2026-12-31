@@ -116,7 +116,15 @@ export async function fixture(location?: string) {
     async () => ({ sources: [1] }),
   );
   const engine = new Engine(ai, platform.archive);
-  const server = cloud(engine, pub, "http://localhost", platform.verify);
+  const traces: string[] = [];
+  const server = cloud(
+    engine,
+    pub,
+    "http://localhost",
+    platform.verify,
+    undefined,
+    (line) => traces.push(line),
+  );
   // Map the ephemeral loopback browser port to the fixture's configured origin.
   server.prependListener("request", (req) => {
     if (req.headers.origin === "http://" + req.headers.host)
@@ -131,6 +139,7 @@ export async function fixture(location?: string) {
     base,
     url,
     archived,
+    traces,
     server,
     fake,
     async close() {
