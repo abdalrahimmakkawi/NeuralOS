@@ -1,7 +1,7 @@
 import { useState, useEffect, type ReactNode, type FormEvent } from "react";
+import { Brand } from "./brand.tsx";
 import { createClient, type Session } from "@supabase/supabase-js";
 import {
-  BrainCircuit,
   Users,
   Plus,
   LogOut,
@@ -93,12 +93,7 @@ export function Account({ children }: { children: (a: Access) => ReactNode }) {
     return (
       <main className="cloud login">
         <section className="pad">
-          <div className="brand">
-            <span>
-              <BrainCircuit />
-            </span>
-            NeuralOS
-          </div>
+          <Brand />
           <h1>{signup ? "Create account" : "Sign in"}</h1>
           <p>Access your company knowledge and agent workspace.</p>
           <form onSubmit={login}>
@@ -238,12 +233,7 @@ function Spaces({
   return (
     <main className="cloud directory">
       <div className="bar">
-        <div className="brand">
-          <span>
-            <BrainCircuit />
-          </span>
-          NeuralOS
-        </div>
+        <Brand />
         <button onClick={() => auth!.signOut({ scope: "local" })}>
           <LogOut />
           Sign out

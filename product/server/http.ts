@@ -15,6 +15,7 @@ export function api(workspace: Workspace, human: string, agent: string) {
     ["/", "text/html"],
     ["/app.js", "text/javascript"],
     ["/app.css", "text/css"],
+    ["/neuralos.png", "image/png"],
   ]);
   const server = createServer(async (req, res) => {
     const path = req.url || "";
@@ -46,7 +47,10 @@ export function api(workspace: Workspace, human: string, agent: string) {
           ),
         );
         res.writeHead(200, {
-          "Content-Type": files.get(path) + "; charset=utf-8",
+          "Content-Type":
+            path === "/neuralos.png"
+              ? "image/png"
+              : files.get(path) + "; charset=utf-8",
         });
         res.end(content);
         return;

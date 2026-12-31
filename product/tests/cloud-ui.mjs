@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
 import { fixture } from "./cloud-fixture.ts";
 import { plans } from "../server/cloud/db.ts";
@@ -21,6 +22,11 @@ try {
   };
   await p.goto(f.base);
   await p.getByRole("heading", { name: "Sign in" }).waitFor();
+  const logo = p.locator(".brand .neural-mark");
+  await logo.waitFor();
+  const image = await p.request.get(f.base + "/neuralos.png");
+  assert.equal(image.headers()["content-type"], "image/png");
+  assert.deepEqual(await image.body(), readFileSync("ui/neuralos.png"));
   await snap("sign-in");
   await click("Create an account");
   const credentials = async () => {
@@ -33,12 +39,15 @@ try {
   await p.locator("select[name=plan]").selectOption("team");
   await click("Create workspace");
   await p.getByText("Agent actions").waitFor();
+  await logo.waitFor();
+  await snap("workspace-brand");
   await p.getByText("Settings & billing").click();
   await p.getByText("Billing & usage").waitFor();
   await p.getByText("Managed tokens", { exact: false }).waitFor();
   await p.getByText(/Managed AI preview uses server-side rules/).waitFor();
   assert.equal(await label("Provider").inputValue(), "managed");
   assert.equal(await label("Provider key").count(), 0);
+  await logo.waitFor();
   await snap("billing");
   await label("Provider").selectOption("offline");
   await click("Save provider");

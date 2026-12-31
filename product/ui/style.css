@@ -98,7 +98,6 @@ aside {
   letter-spacing: -1px;
   font-weight: 700;
 }
-.brand span,
 .tile,
 .account span {
   display: grid;
@@ -110,9 +109,22 @@ aside {
   height: 36px;
   flex: none;
 }
-.brand svg {
-  width: 25px;
-  height: 25px;
+/* Frame the original transparent PNG without altering the supplied artwork. */
+.neural-mark {
+  display: inline-block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background: url("/neuralos.png") 48% 55% / 159% auto no-repeat;
+}
+.brand .neural-mark,
+.loading .neural-mark {
+  width: 36px;
+  height: 36px;
+}
+.loading .neural-mark {
+  display: block;
+  margin: 0 auto 12px;
 }
 .account {
   border-top: 1px solid var(--line);
@@ -466,8 +478,7 @@ button.item {
   text-align: center;
   padding: 72px 12px;
 }
-.empty svg,
-.loading svg {
+.empty svg {
   color: var(--blue);
 }
 .empty h3 {

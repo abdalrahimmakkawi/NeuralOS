@@ -113,6 +113,7 @@ export function cloud(
     ["/", "text/html"],
     ["/app.js", "text/javascript"],
     ["/app.css", "text/css"],
+    ["/neuralos.png", "image/png"],
     ["/pdf.worker.min.mjs", "text/javascript"],
   ]);
   const rates = new Map<string, { time: number; count: number }>();
@@ -173,7 +174,10 @@ export function cloud(
               ),
           );
         res.writeHead(200, {
-          "Content-Type": files.get(path) + "; charset=utf-8",
+          "Content-Type":
+            path === "/neuralos.png"
+              ? "image/png"
+              : files.get(path) + "; charset=utf-8",
         });
         res.end(content);
         return;

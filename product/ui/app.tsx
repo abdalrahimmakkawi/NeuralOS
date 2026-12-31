@@ -1,10 +1,10 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
+import { Brand, NeuralMark } from "./brand.tsx";
 import { Intelligence } from "./brain.tsx";
 import { Library, ListChecks, FileCode } from "lucide-react";
 import { auth, Account, type Access } from "./account.tsx";
 import { createRoot } from "react-dom/client";
 import {
-  BrainCircuit,
   Layers,
   Play,
   FileText,
@@ -54,7 +54,7 @@ const icons = [
   FlaskConical,
   History,
   ScrollText,
-  BrainCircuit,
+  NeuralMark,
   Library,
   ListChecks,
 ];
@@ -285,7 +285,7 @@ function App({ access }: { access?: Access }) {
   if (!state)
     return (
       <div className="loading">
-        <BrainCircuit />
+        <NeuralMark />
         {err || "Opening NeuralOS…"}
       </div>
     );
@@ -884,12 +884,7 @@ function App({ access }: { access?: Access }) {
   return (
     <div className={menu ? "shell menu" : "shell"}>
       <aside>
-        <div className="brand">
-          <span>
-            <BrainCircuit />
-          </span>
-          NeuralOS
-        </div>
+        <Brand />
         <nav>
           {[7, 8, 9, 0, 1, 2, 3, 4, 5, 6].map((i) => {
             const name = pages[i];
