@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { Workspace } from "../store.ts";
-import { Brain, lines, type Job } from "../brain.ts";
+import { SearchCache } from "./search.ts";
+import { Brain, type Job } from "../brain.ts";
 import { ids, jsonSchema } from "../core.ts";
 import { AI, hash } from "./ai.ts";
 import {
@@ -53,9 +54,6 @@ function hydrate(s: Space, ai: AI, actor: string | null) {
     const insert = w.db.prepare(
       "insert into sources values (?,?,?,?,?,?,?,?,?,?)",
     );
-    const passage = w.db.prepare(
-      "insert into passages(quote,source,line) values(?,?,?)",
-    );
     for (const d of sources) {
       insert.run(
         d.id,
@@ -69,8 +67,6 @@ function hydrate(s: Space, ai: AI, actor: string | null) {
         d.hash,
         d.stream,
       );
-      for (const row of lines(d.title, d.body))
-        passage.run(row.quote, d.id, row.line);
     }
     const add = w.db.prepare("insert into jobs values(?,?,?,?)");
     for (const j of jobs) add.run(j.id, j.nonce, j.fingerprint, j.body);
@@ -106,6 +102,7 @@ export type Archive = (
   token?: string,
 ) => Promise<void>;
 export class Engine {
+  readonly search = new SearchCache();
   ai: AI;
   archive: Archive;
   constructor(ai: AI, archive: Archive) {
@@ -163,6 +160,8 @@ export class Engine {
       });
     }
     const { w, b } = hydrate(s, this.ai, u.id);
+    b.lookup = (query, agent, source) =>
+      this.search.find(s, query, agent, source);
     try {
       const mode = w.generate ? "LLM" : "Offline";
       if (raw === undefined) {

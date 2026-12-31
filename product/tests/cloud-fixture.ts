@@ -143,6 +143,7 @@ export async function fixture(location?: string) {
     server,
     fake,
     async close() {
+      engine.search.close();
       server.close();
       fake.close();
       await pg.close();

@@ -1,3 +1,4 @@
+import { throttle } from "../server/cloud/rate.ts";
 import { procedure } from "./procedure.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -66,11 +67,31 @@ test("SaaS HTTP lifecycle, actual PostgreSQL policies, quotas, worker recovery a
   });
   assert(f.traces.length >= 4);
   assert(!f.traces.join("").includes("SECRET"));
+  // Independent accounts have separate persistent counters.
   const a = await login("owner@example.test"),
     b = await login("member@example.test"),
     c = await login("outsider@example.test"),
     admin = await login("admin@example.test");
   assert.equal((await fetch(f.base + "/api/state")).status, 401);
+  await f.pg.query(
+    "insert into neural.rate_windows values('user',$1,now()+interval '1 minute',149)",
+    [c.id],
+  );
+  const concurrent = await Promise.allSettled(
+    [1, 2].map(() => f.db.tx(c.id, (q) => throttle(q, "user", c.id))),
+  );
+  assert.equal(concurrent.filter((x) => x.status === "fulfilled").length, 1);
+  await c.call("", undefined, "/api/account", 429);
+  assert.deepEqual(
+    await f.db.tx(a.id, (q) =>
+      q("select * from neural.rate_windows where subject=$1", [c.id]),
+    ),
+    [],
+  );
+  await f.pg.query(
+    "update neural.rate_windows set bucket=now()-interval '2 minutes' where subject=$1",
+    [c.id],
+  );
   const { id } = await a.call("", {
     action: "create",
     name: "Alpha",

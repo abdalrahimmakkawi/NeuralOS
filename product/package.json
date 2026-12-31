@@ -15,7 +15,7 @@
     "connector": "node --env-file-if-exists=.connector.env server/connector.ts",
     "dev": "npm run build && npm start",
     "test": "node baseline/test.mjs && node --test tests/*.test.ts",
-    "evaluate": "node tests/evaluate.ts",
+    "evaluate": "node tests/evaluate.ts && node tests/scale.ts",
     "benchmark": "node tests/benchmark.ts",
     "test:ui": "node tests/ui.mjs && node tests/brain-ui.mjs",
     "test:cloud-ui": "node tests/cloud-ui.mjs",

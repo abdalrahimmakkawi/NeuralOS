@@ -1,3 +1,4 @@
+import { throttle } from "./rate.ts";
 import { boundedJSON } from "../response.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { seal, decrypt } from "./keys.ts";
@@ -228,6 +229,7 @@ export class AI {
         [h],
       );
       requireThat(s);
+      await throttle(q, "connector", s.id);
       if (c.action === "poll") {
         const [row] = await q(
           "update neural.inference set claimed=true where id=(select id from neural.inference where workspace=$1 and token_hash=$2 and not claimed and expires>now() order by expires limit 1 for update skip locked) returning id,request",

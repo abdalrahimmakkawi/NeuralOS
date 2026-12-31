@@ -196,6 +196,7 @@ export class Brain {
  CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(quote,source UNINDEXED,line UNINDEXED,tokenize='unicode61');
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, nonce TEXT UNIQUE, fingerprint TEXT, body TEXT);
  CREATE VIRTUAL TABLE IF NOT EXISTS temp.procedures USING fts5(quote,title,source UNINDEXED,line UNINDEXED,tokenize='unicode61');
+ CREATE TEMP TABLE IF NOT EXISTS indexed_policy(id text primary key,signature text);
  CREATE TABLE IF NOT EXISTS brain_meta(key TEXT PRIMARY KEY,value TEXT);
  `);
   }
@@ -277,7 +278,7 @@ export class Brain {
     if (!this.db.prepare("SELECT 1 FROM brain_meta WHERE key='head'").get())
       this.sync(checkout(), true);
   }
-  private policyKey = "";
+  lookup?: (query: string, agent: boolean, source?: string) => Evidence[];
   private policies() {
     const history = policyHistory(this.w.read());
     const active = new Map(history.map((d) => [d.title, d.id]));
@@ -296,18 +297,44 @@ export class Brain {
   }
   private indexPolicies() {
     const docs = this.policies().filter((d) => d.status === "Current");
-    const key = digest(JSON.stringify(docs));
-    if (key !== this.policyKey) {
-      this.db.exec("delete from temp.procedures");
-      const put = this.db.prepare(
-        "insert into temp.procedures values(?,?,?,?)",
-      );
-      for (const d of docs)
+    const active = new Map(docs.map((d) => [d.id, d]));
+    const known = new Map(
+      this.db
+        .prepare("select id,signature from temp.indexed_policy")
+        .all()
+        .map((d) => [String(d.id), String(d.signature)]),
+    );
+    const remove = this.db.prepare(
+      "delete from temp.procedures where source=?",
+    );
+    const forget = this.db.prepare(
+      "delete from temp.indexed_policy where id=?",
+    );
+    const put = this.db.prepare("insert into temp.procedures values(?,?,?,?)");
+    const record = this.db.prepare(
+      "insert or replace into temp.indexed_policy values(?,?)",
+    );
+    this.db.exec("savepoint index_policies");
+    try {
+      for (const id of known.keys())
+        if (!active.has(id)) {
+          remove.run(id);
+          forget.run(id);
+        }
+      for (const d of docs) {
+        const signature = digest(JSON.stringify(d));
+        if (known.get(d.id) === signature) continue;
+        if (known.has(d.id)) remove.run(d.id);
         for (const row of lines(d.title, d.body))
           put.run(row.quote, d.title, d.id, row.line);
-      this.policyKey = key;
+        record.run(d.id, signature);
+      }
+      this.db.exec("release index_policies");
+      return active;
+    } catch (e) {
+      this.db.exec("rollback to index_policies;release index_policies");
+      throw e;
     }
-    return new Map(docs.map((d) => [d.id, d]));
   }
   sources() {
     const base = this.db
@@ -331,6 +358,7 @@ export class Brain {
     };
   }
   find(query: string, agent = false, source?: string) {
+    if (this.lookup) return this.lookup(query, agent, source);
     const { match, terms, more } = expression(query);
     if (!match) return [];
     const hits = this.db
@@ -381,10 +409,14 @@ export class Brain {
           ...rows[0],
         });
     }
-    const critical = terms.filter((t) =>
-      /^(price|pricing|cost|salary|sla|fees|deadline|guarantee|refund|warranty|\d+)$/.test(
-        t,
-      ),
+    const critical = (
+      query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+    ).filter(
+      (t) =>
+        /\p{N}/u.test(t) ||
+        /^(price|pricing|cost|salary|sla|fees|deadline|guarantee|refund|warranty)$/.test(
+          t,
+        ),
     );
     const score = (e: Evidence) => {
       const tokens = new Set(e.quote.toLowerCase().match(/[\p{L}\p{N}]+/gu));

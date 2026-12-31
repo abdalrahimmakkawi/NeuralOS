@@ -1,3 +1,4 @@
+import { throttle } from "./rate.ts";
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import { readFileSync } from "node:fs";
@@ -120,7 +121,7 @@ export function cloud(
     ["/pdf.worker.min.mjs", "text/javascript"],
   ]);
   const rates = new Map<string, { time: number; count: number }>();
-  function throttle(key: string, max: number) {
+  function localLimit(key: string, max: number) {
     const time = Math.floor(Date.now() / 60000);
     const item = rates.get(key);
     const count = item?.time === time ? item.count + 1 : 1;
@@ -182,7 +183,7 @@ export function cloud(
         try {
           await ai.db.tx(null, (q) =>
             q(
-              "select j.id,j.binding,c.nanos,m.period from neural.jobs j,neural.managed_calls c,neural.managed_total m,neural.archive_permits p limit 0",
+              "select j.id,j.binding,c.nanos,m.period,r.hits from neural.rate_windows r,neural.jobs j,neural.managed_calls c,neural.managed_total m,neural.archive_permits p limit 0",
             ),
           );
           send({ ok: true });
@@ -246,11 +247,11 @@ export function cloud(
         return JSON.parse((await bytes(req)).toString("utf8"));
       };
       if (path === "/connector") {
-        throttle("connector:" + req.socket.remoteAddress, 1200);
+        localLimit("connector:" + req.socket.remoteAddress, 1200);
         return send(await ai.connector(token, await read()));
       }
       const actor = await verify(token);
-      throttle(actor.id, 150);
+      await ai.db.tx(actor.id, (q) => throttle(q, "user", actor.id));
       const wid = String(req.headers["x-workspace"] ?? "");
       const raw = await read();
       if (path === "/api/account")
