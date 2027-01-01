@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: neuralos
+    runtime: docker
+    plan: free
+    autoDeployTrigger: 'off'
+    dockerContext: ./product
+    dockerfilePath: ./product/Dockerfile
+    healthCheckPath: /healthz
+    envVars:
+      - key: APP_ORIGIN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: KEY_ENCRYPTION_KEY
+        sync: false

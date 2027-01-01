@@ -1,0 +1,59 @@
+.cloud {
+  margin: 0 auto;
+  max-width: 900px;
+  padding: 42px 20px;
+}
+.cloud.login {
+  max-width: 485px;
+  padding-top: 10vh;
+}
+.cloud .brand {
+  margin: 0 0 24px;
+}
+.cloud .pad {
+  padding: 30px;
+}
+.cloud .item {
+  width: 100%;
+  margin: 10px 0;
+  padding: 14px;
+  overflow-wrap: anywhere;
+}
+.cloud .split {
+  margin-top: 24px;
+}
+.cloud form button {
+  margin: 22px 0 10px;
+}
+.cloud .link {
+  color: #225bec;
+}
+.cloud fieldset {
+  border: 0;
+  min-width: 0;
+  padding: 18px 0;
+}
+.cloud progress {
+  display: block;
+  width: 100%;
+  accent-color: var(--blue);
+}
+.cloud h3 {
+  margin-top: 20px;
+}
+.cloud.login .primary {
+  width: 100%;
+}
+.cloud .bar {
+  overflow-wrap: anywhere;
+}
+.shell aside button.account {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.cloud pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
