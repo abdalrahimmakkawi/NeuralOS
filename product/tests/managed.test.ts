@@ -1,3 +1,7 @@
+import {
+  cloudflareRoutes,
+  cloudflareScope,
+} from "../server/cloud/cloudflare.ts";
 import { groqRoutes, groqScope } from "../server/cloud/groq.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -463,4 +467,153 @@ test("Groq Free uses two hosted models, shared rolling limits, isolated usage an
     (await f.pg.query("select * from neural.managed_total")).rows.length,
     0,
   );
+});
+test("Workers AI restricts credentials, host, model, spend and completion metadata", async () => {
+  const master = randomBytes(32),
+    account = randomBytes(16).toString("hex"),
+    token = randomBytes(32).toString("base64url");
+  const base = {
+    MANAGED_MODE: "cloudflare-free",
+    MANAGED_MONTHLY_CENTS: "0",
+    CLOUDFLARE_ACCOUNT_ID: account,
+  };
+  assert.equal(configuredManaged(base, master), undefined);
+  const env = { ...base, CLOUDFLARE_API_TOKEN: token };
+  assert.throws(() =>
+    configuredManaged({ ...env, MANAGED_MONTHLY_CENTS: "1" }, master),
+  );
+  assert.throws(() =>
+    configuredManaged({ ...env, CLOUDFLARE_ACCOUNT_ID: "../wrong" }, master),
+  );
+  const sealed = seal(master, cloudflareScope(account), token);
+  assert.throws(() =>
+    configuredManaged(
+      {
+        ...base,
+        MANAGED_SEALED_KEY: sealed,
+        CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
+      },
+      master,
+    ),
+  );
+  let calls = 0;
+  const cf = configuredManaged(env, master, async (url, opts) => {
+    assert.equal(
+      url,
+      "https://api.cloudflare.com/client/v4/accounts/" +
+        account +
+        "/ai/v1/chat/completions",
+    );
+    assert.equal(opts?.redirect, "error");
+    assert.equal(
+      new Headers(opts?.headers).get("Authorization"),
+      "Bearer " + token,
+    );
+    const body = JSON.parse(String(opts?.body));
+    assert.equal(body.model, "@cf/openai/gpt-oss-120b");
+    assert.equal(body.max_tokens, 4096);
+    assert.ok(opts?.signal);
+    calls++;
+    return Response.json({
+      model: calls === 1 ? "wrong" : body.model,
+      choices: [{ finish_reason: "stop", message: { content: "{}" } }],
+      usage: {
+        prompt_tokens: 100,
+        completion_tokens: 20,
+        total_tokens: calls === 2 ? 121 : 120,
+      },
+    });
+  })!;
+  assert(!env.CLOUDFLARE_API_TOKEN);
+  assert(!JSON.stringify(cf).includes(token));
+  const signal = AbortSignal.timeout(4000);
+  await assert.rejects(cf.infer(prompt, groqRoutes.compile, signal));
+  assert.equal(calls, 0);
+  await assert.rejects(cf.infer(prompt, cf.routes.compile, signal));
+  await assert.rejects(cf.infer(prompt, cf.routes.compile, signal));
+  assert.equal((await cf.infer(prompt, cf.routes.compile, signal)).input, 100);
+});
+
+test("Workers AI shares a single rolling allowance across models and workspaces and retains uncertain holds", async (t) => {
+  const f = await setup(t),
+    a = await f.create("individual"),
+    b = await f.create("team");
+  const master = randomBytes(32),
+    account = randomBytes(16).toString("hex");
+  const { source, testCases, ...draft } = canonical(
+    { ...templates[0], id: "demo-0", approved: true, version: 1 },
+    1,
+  );
+  const calls: string[] = [];
+  f.ai.managed = configuredManaged(
+    {
+      MANAGED_MODE: "cloudflare-free",
+      MANAGED_MONTHLY_CENTS: "0",
+      CLOUDFLARE_ACCOUNT_ID: account,
+      MANAGED_SEALED_KEY: seal(
+        master,
+        cloudflareScope(account),
+        randomBytes(32).toString("hex"),
+      ),
+    },
+    master,
+    async (_, opts) => {
+      const body = JSON.parse(String(opts?.body));
+      calls.push(body.model);
+      if (calls.length === 3) return new Response(null, { status: 429 });
+      return Response.json({
+        model: body.model,
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              content: JSON.stringify(
+                calls.length === 1 ? draft : { sources: [1] },
+              ),
+            },
+          },
+        ],
+        usage: {
+          prompt_tokens: 1000,
+          completion_tokens: 100,
+          total_tokens: 1100,
+        },
+      });
+    },
+  );
+  assert.equal(
+    ((await (await fetch(f.base + "/readyz")).json()) as any).managed,
+    "cloudflare-free",
+  );
+  await f.engine.handle(a.user, a.id, "/api/commands", compile);
+  assert.equal((await a.get()).state.workspace.revisions[0].status, "Draft");
+  const evidence = f.ai.generate(await b.get(), b.user.id, "evidence")!;
+  await assert.rejects(
+    evidence({ ...prompt, data: "x".repeat(12000) }),
+    /context limit/,
+  );
+  assert.deepEqual(await evidence(prompt), { sources: [1] });
+  assert.deepEqual(calls, [
+    "@cf/openai/gpt-oss-120b",
+    "@cf/openai/gpt-oss-20b",
+  ]);
+  for (const w of [a, b]) {
+    const data = await w.read();
+    assert.equal(data.managedProvider, "cloudflare-free");
+    assert.equal(data.managed.tokens, 1100);
+    assert.equal(data.managed.nanos, 0);
+  }
+  await assert.rejects(a.call(), /rate limit/);
+  assert.equal((await a.read()).managed.uncertain, 1);
+  // 13 additional 120B holds plus the uncertain call leave insufficient room for 20B.
+  await f.pg.query(
+    "insert into neural.managed_calls(workspace,period,purpose,model,tokens,nanos) select $1,'2026-12','compile',$2,16096,0 from generate_series(1,13)",
+    [a.id, cloudflareRoutes.compile.model],
+  );
+  await assert.rejects(evidence(prompt), /capacity/);
+  assert.equal(calls.length, 3);
+  await f.pg.exec(
+    "update neural.managed_calls set created=now()-interval '25 hours'",
+  );
+  assert.deepEqual(await evidence(prompt), { sources: [1] });
 });

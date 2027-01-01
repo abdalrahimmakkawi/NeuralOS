@@ -1,6 +1,7 @@
 import { POLICY_V1, POLICY_V2 } from "../baseline/engine.mjs";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
+import { cloudflareRoutes } from "../server/cloud/cloudflare.ts";
 import { groqRoutes } from "../server/cloud/groq.ts";
 import { fixture } from "./cloud-fixture.ts";
 import { plans } from "../server/cloud/db.ts";
@@ -117,9 +118,18 @@ try {
   await p.getByText("Settings & billing").click();
   await p.getByText(/Groq Free runs GPT-OSS 120B/).waitFor();
   assert.equal(await label("Provider key").count(), 0);
+  f.ai.managed = {
+    ...f.ai.managed,
+    provider: "cloudflare-free",
+    routes: cloudflareRoutes,
+  };
+  await label("Provider").selectOption("managed");
+  await click("Save provider");
+  await p.getByText(/Cloudflare Workers AI runs GPT-OSS 120B/).waitFor();
+  assert.equal(await label("Provider key").count(), 0);
   assert.deepEqual(errors, []);
   console.log(
-    "Cloud UI passed signup, team creation, billing, invitation, login, procedure indexing, publication, execution, correction, human gate and Groq disclosure.",
+    "Cloud UI passed signup, team creation, billing, invitation, login, procedure indexing, publication, execution, correction, human gate and Groq and Cloudflare disclosures.",
   );
 } catch (e) {
   console.log(

@@ -1,10 +1,9 @@
+import { groqKey, groqRoutes, checkFreeCapacity } from "./groq.ts";
 import {
-  groqCompletion,
-  groqKey,
-  groqRoutes,
-  isFree,
-  checkFreeCapacity,
-} from "./groq.ts";
+  cloudflareConfig,
+  cloudflareRoutes,
+  checkCloudflareCapacity,
+} from "./cloudflare.ts";
 import { boundedJSON } from "../response.ts";
 import { z } from "zod";
 import {
@@ -43,7 +42,7 @@ export type Inference = (
   content: string;
 }>;
 export type Managed = {
-  provider?: "groq-free";
+  provider?: "groq-free" | "cloudflare-free";
   routes: Readonly<Record<Purpose, Route>>;
   infer: Inference;
   monthlyCents: number;
@@ -66,47 +65,80 @@ export const routes: Managed["routes"] = {
     outputRate: 400,
   },
 };
+function isFree(m: Managed) {
+  return (
+    m.monthlyCents === 0 &&
+    ((m.provider === "groq-free" && m.routes === groqRoutes) ||
+      (m.provider === "cloudflare-free" && m.routes === cloudflareRoutes))
+  );
+}
+const chatCompletion = z.object({
+  model: z.string(),
+  choices: z
+    .array(
+      z.object({
+        message: z.object({ content: z.string() }),
+        finish_reason: z.literal("stop"),
+      }),
+    )
+    .length(1),
+  usage: z.object({
+    prompt_tokens: z.number().int().positive(),
+    completion_tokens: z.number().int().nonnegative(),
+    total_tokens: z.number().int().positive(),
+  }),
+});
 export const credentialScope = "NeuralOS:managed:openai:v1";
 export function configuredManaged(
   env: NodeJS.ProcessEnv,
   master: Buffer,
   transport: typeof fetch = fetch,
 ): Managed | undefined {
-  if (env.MANAGED_MODE === "groq-free") {
-    const key = groqKey(env, master);
-    if (!key) return;
+  const provider = env.MANAGED_MODE;
+  if (provider === "cloudflare-free" || provider === "groq-free") {
+    const cf = provider === "cloudflare-free";
+    const config = cf
+      ? cloudflareConfig(env, master)
+      : {
+          key: groqKey(env, master),
+          routes: groqRoutes,
+          url: "https://api.groq.com/openai/v1/chat/completions",
+        };
+    if (!config?.key) return;
+    const { key, routes, url } = config;
     return {
-      provider: "groq-free",
+      provider,
       monthlyCents: 0,
-      routes: groqRoutes,
+      routes,
       async infer(prompt, route, signal) {
-        requireThat(Object.values(groqRoutes).includes(route), 500);
-        const r = await transport(
-          "https://api.groq.com/openai/v1/chat/completions",
-          {
-            method: "POST",
-            redirect: "error",
-            signal,
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: "Bearer " + key(),
-            },
-            body: JSON.stringify({
-              model: route.model,
-              stream: false,
-              reasoning_effort: "low",
-              include_reasoning: false,
-              max_completion_tokens: route.outputMax,
-              response_format: { type: "json_object" },
-              messages: [
-                { role: "system", content: prompt.system },
-                { role: "user", content: prompt.data },
-              ],
-            }),
+        requireThat(Object.values(routes).includes(route), 500);
+        const r = await transport(url, {
+          method: "POST",
+          redirect: "error",
+          signal,
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer " + key(),
           },
-        );
+          body: JSON.stringify({
+            model: route.model,
+            stream: false,
+            ...(cf
+              ? { max_tokens: route.outputMax }
+              : {
+                  reasoning_effort: "low",
+                  include_reasoning: false,
+                  max_completion_tokens: route.outputMax,
+                }),
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: prompt.system },
+              { role: "user", content: prompt.data },
+            ],
+          }),
+        });
         requireThat(r.ok, r.status === 429 ? 429 : 502);
-        const { model, usage, choices } = groqCompletion.parse(
+        const { model, usage, choices } = chatCompletion.parse(
           await boundedJSON(r),
         );
         requireThat(
@@ -284,7 +316,11 @@ export async function reserve(
     429,
     "Managed AI spending limit reached.",
   );
-  if (free) await checkFreeCapacity(q, route);
+  if (free) {
+    if (managed.provider === "cloudflare-free")
+      await checkCloudflareCapacity(q, route);
+    else await checkFreeCapacity(q, route);
+  }
   const [{ id }] = await q(
     `insert into neural.managed_calls(workspace,period,purpose,model,tokens,nanos)
     values($1,$2,$3,$4,$5,$6) returning id`,
@@ -373,7 +409,7 @@ export async function runManaged(
     if (error instanceof Problem && error.status === 429)
       throw new Problem(
         429,
-        "Groq Free rate limit reached. Retry later or select offline rules.",
+        "Managed AI rate limit reached. Retry later or select offline rules.",
       );
     throw new Problem(
       502,

@@ -6,6 +6,20 @@ Individual and team workspaces start with Managed AI. The [third migration](supa
 
 Preview is the shipping configuration. The existing verified policy compiler and exact excerpts work locally on the server. There is no inference traffic, model token consumption or fabricated model output in preview. A request that explicitly requires model inference cannot be released in preview. Owners can select an alternative under Settings & billing. Selecting a different provider clears any previous BYOK or connector configuration.
 
+## Cloudflare Workers AI Free
+
+Staging uses the Workers AI [hosted chat endpoint](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/). The existing Render service calls Cloudflare directly. There is no Worker deployment, model upload, local inference server or GPU rental. The hosted 20B model replaces the role of the smaller local model for managed workspaces. Existing explicit provider choices are preserved.
+
+1. Verify the target account is on **Workers Free**. Do not enable Workers Paid. The API token does not certify the billing plan. Choose an account where other workloads cannot exhaust the same quota.
+2. In the [Workers AI dashboard](https://dash.cloudflare.com/?to=/:account/ai/workers-ai), use the [Workers AI token template](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) scoped only to that account with Workers AI Read and Edit. Do not use a global API key.
+3. In Render set MANAGED_MODE=cloudflare-free, MANAGED_MONTHLY_CENTS=0 and CLOUDFLARE_ACCOUNT_ID. Supply CLOUDFLARE_API_TOKEN as a Render secret. Alternatively pipe the token to server/seal-managed.ts with that mode, account ID and KEY_ENCRYPTION_KEY and supply only the resulting MANAGED_SEALED_KEY ciphertext. Remove any old provider credential. Save and deploy. No subscriber credentials or database migration are needed.
+4. Verify /readyz reports managed=cloudflare-free. This only verifies configuration. Without credentials the app remains in preview. In a synthetic workspace compile the equipment-loan policy and check the unapproved draft and its citations. Submit a related agent evidence request and release it. Verify the returned source indices and the workspace audit entries for both models with nonzero usage. A configuration check or a simulated response cannot substitute for this live test.
+5. For rollback set MANAGED_MODE=preview, remove the credential, deploy and revoke the token in Cloudflare.
+
+Skill drafts send the selected procedure to @cf/openai/gpt-oss-120b. Evidence selection sends the task and selected excerpts to @cf/openai/gpt-oss-20b. Verify data sharing permissions before using organizational material. Only use synthetic examples on staging. Offline rules are available explicitly. Provider errors cannot trigger paid fallback or local inference.
+
+[Cloudflare pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) gives Workers Free accounts 10,000 Neurons per UTC day. NeuralOS reserves at rounded-up model rates against a shared rolling 24-hour limit of 9,500 Neurons, including unresolved attempts. That conservative estimate covers this database only. Cloudflare enforces the final account limit and can reject requests sooner. Workspace token and attempt caps still apply. Review rates before any model change.
+
 ## Hosted GPT-OSS on Groq Free
 
 Only use a dedicated [Free organization](https://console.groq.com/docs/billing-faqs) without a payment method or upgrade. NeuralOS cannot infer billing tier from a key. A paid key could incur charges despite the zero-cost accounting here. Never reuse this key for other applications. Revoke it before any tier change.

@@ -1,7 +1,6 @@
-import { z } from "zod";
 import { requireThat, type Query } from "./db.ts";
 import { seal, decrypt } from "./keys.ts";
-import type { Managed, Route } from "./managed.ts";
+import type { Route } from "./managed.ts";
 
 export const groqScope = "NeuralOS:managed:groq-free:v1";
 const freeRoute = (model: string, inputMax: number, outputMax: number): Route =>
@@ -77,26 +76,3 @@ export async function checkFreeCapacity(q: Query, route: Route) {
     "Groq Free capacity reached. Retry later or select offline rules.",
   );
 }
-export function isFree(managed: Managed) {
-  return (
-    managed.provider === "groq-free" &&
-    managed.routes === groqRoutes &&
-    managed.monthlyCents === 0
-  );
-}
-export const groqCompletion = z.object({
-  model: z.string(),
-  choices: z
-    .array(
-      z.object({
-        message: z.object({ content: z.string() }),
-        finish_reason: z.literal("stop"),
-      }),
-    )
-    .length(1),
-  usage: z.object({
-    prompt_tokens: z.number().int().positive(),
-    completion_tokens: z.number().int().nonnegative(),
-    total_tokens: z.number().int().positive(),
-  }),
-});
