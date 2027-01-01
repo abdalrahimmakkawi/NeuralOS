@@ -77,16 +77,10 @@
             "maxLength": 120
           },
           "value": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "number"
-              },
-              {
-                "type": "boolean"
-              }
+            "type": [
+              "string",
+              "number",
+              "boolean"
             ]
           },
           "citation": {
@@ -198,16 +192,10 @@
               "type": "string"
             },
             "additionalProperties": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "boolean"
-                }
+              "type": [
+                "string",
+                "number",
+                "boolean"
               ]
             }
           },

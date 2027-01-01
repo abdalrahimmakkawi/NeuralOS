@@ -28,6 +28,7 @@ import {
   Box,
   UserPlus,
 } from "lucide-react";
+import { compareSource, policyHistory } from "../server/impact.ts";
 import type { Command, State } from "../server/store.ts";
 import type { Doc, Input, Id } from "../server/core.ts";
 import "./style.css";
@@ -293,9 +294,16 @@ function App({ access }: { access?: Access }) {
   const offline = mode === "Offline";
   const recent = revisions.toReversed();
   const drafts = recent.filter((r) => r.status === "Draft");
+  const approvedHistory = policyHistory(state);
+  const paused = (r: Revision) =>
+    approvedHistory.some(
+      (d) =>
+        d.title === r.skill.source.title && d.version > r.skill.source.version,
+    );
   const active = recent.filter(
     (r, i) =>
       r.status === "Published" &&
+      !paused(r) &&
       !recent
         .slice(0, i)
         .some((x) => x.status === "Published" && x.skill.id === r.skill.id),
@@ -304,6 +312,8 @@ function App({ access }: { access?: Access }) {
   const rev = eligible.find((r) => key(r) === selected) || eligible[0];
   const skill = rev?.skill;
   const source = docs.find((d) => d.id === docId);
+  const difference = source && compareSource(state, source);
+  const confirmChanges = !!rev?.impact?.changes.length && !rev.correction;
   const matches = docs.filter(
     (d) =>
       (!authorized || d.approved) &&
@@ -571,7 +581,13 @@ function App({ access }: { access?: Access }) {
                   {r.mode}
                 </p>
               </div>
-              {badge(active.includes(r) ? "Active" : r.status)}
+              {badge(
+                active.includes(r)
+                  ? "Active"
+                  : r.status === "Published" && paused(r)
+                    ? "Superseded"
+                    : r.status,
+              )}
               {options(r)}
               {active.includes(r) && (
                 <button className="primary" onClick={() => open(r, 3)}>
@@ -612,6 +628,29 @@ function App({ access }: { access?: Access }) {
         <p>
           {skill.source.title} · {skill.source.owner} · {rev.mode} compiler
         </p>
+        {rev.impact && (
+          <div className="comparison">
+            <div className="bar">
+              <strong>Decision changes</strong>
+              <span>
+                v{rev.parent} → v{skill.version}
+              </span>
+            </div>
+            <p>
+              {rev.impact.tested} previous cases replayed ·{" "}
+              {rev.impact.changes.length} changed
+            </p>
+            {rev.impact.changes.map((change, i) => (
+              <div className="delta" key={i}>
+                <span>{change.name}</span>
+                <span>
+                  {change.before.replaceAll("_", " ")} →{" "}
+                  <b>{change.after.replaceAll("_", " ")}</b>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
         {rev.correction && (
           <div className="notice">
             Correction from run {rev.correction.run} · {rev.correction.note} →{" "}
@@ -662,12 +701,13 @@ function App({ access }: { access?: Access }) {
           </button>
           <button
             className="primary"
-            disabled={busy || rev.results.some((t) => !t.pass)}
+            disabled={busy || paused(rev) || rev.results.some((t) => !t.pass)}
             onClick={() =>
               act(
                 {
                   action: "review",
                   decision: "approve",
+                  ...(confirmChanges ? { acceptChanges: true as const } : {}),
                   id: skill.id,
                   version: skill.version,
                 },
@@ -676,7 +716,7 @@ function App({ access }: { access?: Access }) {
             }
           >
             <Check />
-            Approve & publish
+            {confirmChanges ? "Accept changes & publish" : "Approve & publish"}
           </button>
         </div>
       )}
@@ -1024,6 +1064,45 @@ function App({ access }: { access?: Access }) {
             {source.owner} · v{source.version} ·{" "}
             {source.approved ? "Authorized" : "Pending authorization"}
           </p>
+          {difference && (
+            <div className="comparison">
+              <div className="bar">
+                <strong>
+                  {difference.lines.length
+                    ? "Source change"
+                    : "No content change"}
+                </strong>
+                <span>
+                  v{difference.prior.version} → v{source.version}
+                </span>
+              </div>
+              {difference.affected.map((r) => (
+                <p key={r.id}>
+                  Affected skill ·{" "}
+                  <b>
+                    {names[r.id]} v{r.version}
+                  </b>
+                </p>
+              ))}
+              {!!difference.affected.length &&
+                !!difference.lines.length &&
+                !source.approved && (
+                  <p>
+                    Authorization pauses this skill until a replacement is
+                    reviewed and published.
+                  </p>
+                )}
+              {difference.lines.map((n) => (
+                <div className="line-change" key={n}>
+                  <code>L{n}</code>
+                  <div>
+                    <del>{difference.prior.text.split(/\r?\n/)[n - 1]}</del>
+                    <strong>{source.text.split(/\r?\n/)[n - 1]}</strong>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="policy">
             {source.text.split(/\r?\n/).map((line, i) => (
               <div key={i} className="rule">
@@ -1043,7 +1122,7 @@ function App({ access }: { access?: Access }) {
           <div className="bar right">
             {!source.approved ? (
               <button
-                disabled={busy}
+                disabled={busy || difference?.lines.length === 0}
                 className="primary"
                 onClick={() =>
                   act({ action: "authorize", document: source.id }, () =>

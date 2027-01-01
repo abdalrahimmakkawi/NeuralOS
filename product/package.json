@@ -18,19 +18,19 @@
     "evaluate": "node tests/evaluate.ts && node tests/scale.ts",
     "benchmark": "node tests/benchmark.ts",
     "test:ui": "node tests/ui.mjs && node tests/brain-ui.mjs",
-    "test:cloud-ui": "node tests/cloud-ui.mjs",
+    "test:cloud-ui": "node tests/cloud-ui.mjs && node tests/change-ui.mjs",
     "test:local": "node tests/local-model.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.116.0",
     "fflate": "0.8.3",
     "lucide-react": "0.546.0",
-    "pdfjs-dist": "5.7.284",
+    "pdfjs-dist": "6.5.438",
     "pg": "8.22.0",
     "react": "19.2.7",
     "react-dom": "19.2.7",
     "stripe": "23.2.0",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.6.4",

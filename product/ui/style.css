@@ -732,3 +732,43 @@ textarea {
     width: 100%;
   }
 }
+
+.comparison {
+  border: 1px solid #cfdff9;
+  background: #f5f9ff;
+  border-radius: 12px;
+  margin: 18px 0;
+  padding: 16px 18px;
+  overflow-wrap: anywhere;
+}
+.comparison .bar {
+  margin-bottom: 6px;
+}
+.comparison .bar span,
+.comparison b,
+.line-change strong {
+  color: var(--blue);
+}
+.comparison p {
+  margin: 6px 0 10px;
+}
+.delta,
+.line-change {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 16px;
+  border-top: 1px solid #d9e5f5;
+  padding-top: 10px;
+  margin-top: 10px;
+  font-size: 13px;
+}
+.line-change {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  line-height: 1.65;
+}
+.line-change del {
+  display: block;
+  color: var(--muted);
+}

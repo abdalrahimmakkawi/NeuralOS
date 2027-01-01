@@ -226,7 +226,7 @@ test("publication rejects stale competing proposals", async () => {
     await w.dispatch({ action: "authorize", document });
     await w.dispatch({ action: "compile", document });
   }
-  await w.dispatch({ ...approve, version: 3 });
+  await w.dispatch({ ...approve, version: 3, acceptChanges: true });
   await assert.rejects(
     w.dispatch({ ...approve, version: 2 }),
     /Newer publication/,
@@ -244,9 +244,16 @@ test("correction regression persists across subsequent proposals", async () => {
     expected: "MANAGER_REVIEW",
   });
   await w.dispatch({ ...approve, version: 2 });
-  await w.dispatch(draft);
-  await assert.rejects(w.dispatch({ ...approve, version: 3 }), /Regression/);
-  assert.equal(w.retrieve(id).version, 2);
+  await assert.rejects(w.dispatch(draft), /superseded/);
+  const document = await w.dispatch({ action: "import", doc: templates[0] });
+  await w.dispatch({ action: "authorize", document });
+  await w.dispatch({ ...draft, document });
+  await assert.rejects(
+    w.dispatch({ ...approve, version: 3, acceptChanges: true }),
+    /Regression/,
+  );
+  assert.equal(w.read().revisions[1].status, "Published");
+  assert.throws(() => w.retrieve(id), /superseded/);
 });
 test("line changes to routing and onboarding affect actual tool previews", async () => {
   for (const i of [1, 2]) {

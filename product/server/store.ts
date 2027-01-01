@@ -1,3 +1,4 @@
+import { compareSource, policyHistory } from "./impact.ts";
 import { isDeepStrictEqual } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -24,6 +25,7 @@ type Revision = {
   status: "Draft" | "Published" | "Rejected";
   results: ReturnType<typeof evaluate>;
   regressions: Case[];
+  impact?: ReturnType<typeof replay>;
   correction?: { run: string; note: string; expected: string };
   parent: number;
   mode: string;
@@ -63,7 +65,12 @@ export const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("import"), doc: sourceInput }),
   z.strictObject({ action: z.literal("authorize"), document: key }),
   z.strictObject({ action: z.literal("compile"), document: key }),
-  z.strictObject({ action: z.literal("review"), ...target, decision }),
+  z.strictObject({
+    action: z.literal("review"),
+    ...target,
+    decision,
+    acceptChanges: z.literal(true).optional(),
+  }),
   z.strictObject({ action: z.literal("resolve"), run: key, decision }),
   z.strictObject({
     action: z.literal("propose"),
@@ -86,18 +93,7 @@ export function latest(state: State, id: Id) {
     (r) => r.skill.id === id && r.status === "Published",
   );
 }
-// An ordinary authorization takes effect immediately. Proposed corrections
-// stay isolated until publication and never displace a source on rejection.
-export function policyHistory(s: State) {
-  const withheld = new Set(
-    s.revisions
-      .filter((r) => r.correction && r.status !== "Published")
-      .map((r) => r.skill.source.id),
-  );
-  return s.docs.filter(
-    (d) => d.approved && !withheld.has(d.id) && !d.id.startsWith("demo-"),
-  );
-}
+export { policyHistory } from "./impact.ts";
 function assertFresh(s: State, doc: Doc) {
   check(
     !policyHistory(s).some(
@@ -105,6 +101,46 @@ function assertFresh(s: State, doc: Doc) {
     ),
     "Source superseded. Review the current procedure.",
   );
+}
+// Replay the previous published contract and the latest 20 original
+// simulations. Persist decision labels only, never a second copy of inputs.
+function replay(
+  s: State,
+  previous: Revision,
+  next: Skill,
+  document: Doc,
+  selected?: string[],
+) {
+  const old = previous.skill;
+  const runs = s.runs
+    .filter(
+      (r) =>
+        !r.reviewOf &&
+        r.skill === old.id &&
+        r.version === old.version &&
+        (!selected || selected.includes(r.id)),
+    )
+    .slice(-20);
+  const cases = [
+    ...old.testCases,
+    ...runs.map((r, i) => ({
+      name: "Previous run " + (i + 1),
+      input: r.input,
+      expected: r.result.outcome,
+    })),
+  ];
+  const changes = cases.flatMap((c) => {
+    const actual = simulate(
+      next,
+      document,
+      next.allowedTools[0],
+      structuredClone(c.input),
+    ).outcome;
+    return c.expected === actual
+      ? []
+      : [{ name: c.name, before: c.expected, after: actual }];
+  });
+  return { tested: cases.length, changes, sample: runs.map((r) => r.id) };
 }
 export class Workspace implements AgentPort {
   db: DatabaseSync;
@@ -243,6 +279,7 @@ export class Workspace implements AgentPort {
           ),
           "Unpublished corrections must follow the original review.",
         );
+        assertFresh(before, d);
         doc = d;
       } else {
         check(run && !run.reviewOf, "Select an original simulation.");
@@ -307,12 +344,27 @@ export class Workspace implements AgentPort {
           log(s, "Authorized revised source", doc.title + " v" + doc.version);
         }
         const results = evaluate(skill, doc, regressions);
+        const impact = active ? replay(s, active, skill, doc) : undefined;
+        if (impact)
+          log(
+            s,
+            "Regression replay",
+            id +
+              " v" +
+              version +
+              " · " +
+              impact.tested +
+              " checked · " +
+              impact.changes.length +
+              " changed",
+          );
         s.revisions.push({
           skill,
           status: "Draft",
           parent,
           results,
           regressions,
+          impact,
           correction,
           mode: this.generate ? "LLM" : "Offline",
         });
@@ -334,6 +386,27 @@ export class Workspace implements AgentPort {
       if (c.action === "authorize") {
         const d = s.docs.find((x) => x.id === c.document);
         check(d && !d.approved, "Source missing or already authorized.");
+        const diff = compareSource(s, d);
+        assertFresh(s, d);
+        if (diff) {
+          check(diff.lines.length > 0, "Source content is unchanged.");
+          if (diff.affected.length) {
+            const target = canonical({ ...d, approved: true }, 1).id;
+            check(
+              diff.affected.every((r) => r.id === target),
+              "Changed skill identity. Import a separate policy.",
+            );
+            log(
+              s,
+              "Source changed",
+              d.title +
+                " v" +
+                d.version +
+                " · affects " +
+                diff.affected.map((r) => r.id + " v" + r.version).join(", "),
+            );
+          }
+        }
         d.approved = true;
         log(s, "Authorized", d.title + " v" + d.version);
         return d.id;
@@ -399,6 +472,33 @@ export class Workspace implements AgentPort {
             "Regression failed. Publication blocked.",
           );
           assertFresh(s, doc);
+          if (rev.impact) {
+            const previous = latest(s, c.id);
+            check(previous, "Missing previous publication.");
+            // Review the exact same bounded sample even if another run arrived.
+            const verified = replay(
+              s,
+              previous,
+              rev.skill,
+              doc,
+              rev.impact.sample,
+            );
+            check(
+              isDeepStrictEqual(verified, rev.impact),
+              "Replay changed. Regenerate the draft.",
+            );
+            if (verified.changes.length && !rev.correction) {
+              check(
+                c.acceptChanges,
+                "Confirm the changed decisions before publishing.",
+              );
+              log(
+                s,
+                "Changes accepted",
+                ref + " · " + verified.changes.length + " changed decisions",
+              );
+            }
+          }
           rev.status = "Published";
         } else rev.status = "Rejected";
         log(s, rev.status, ref);
