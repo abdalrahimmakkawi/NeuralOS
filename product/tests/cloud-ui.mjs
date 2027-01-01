@@ -1,6 +1,7 @@
 import { POLICY_V1, POLICY_V2 } from "../baseline/engine.mjs";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
+import { groqRoutes } from "../server/cloud/groq.ts";
 import { fixture } from "./cloud-fixture.ts";
 import { plans } from "../server/cloud/db.ts";
 import assert from "node:assert/strict";
@@ -107,9 +108,18 @@ try {
   await click("Approve this run");
   await p.locator(".result").getByText("READY").waitFor();
   await search(5);
+  f.ai.managed = {
+    provider: "groq-free",
+    routes: groqRoutes,
+    monthlyCents: 0,
+    infer: async () => assert.fail("Settings cannot request inference"),
+  };
+  await p.getByText("Settings & billing").click();
+  await p.getByText(/Groq Free runs GPT-OSS 120B/).waitFor();
+  assert.equal(await label("Provider key").count(), 0);
   assert.deepEqual(errors, []);
   console.log(
-    "Cloud UI passed signup, team creation, billing, invitation, login, procedure indexing, publication, execution, correction and human gate.",
+    "Cloud UI passed signup, team creation, billing, invitation, login, procedure indexing, publication, execution, correction, human gate and Groq disclosure.",
   );
 } catch (e) {
   console.log(

@@ -1,3 +1,10 @@
+import {
+  groqCompletion,
+  groqKey,
+  groqRoutes,
+  isFree,
+  checkFreeCapacity,
+} from "./groq.ts";
 import { boundedJSON } from "../response.ts";
 import { z } from "zod";
 import {
@@ -36,6 +43,7 @@ export type Inference = (
   content: string;
 }>;
 export type Managed = {
+  provider?: "groq-free";
   routes: Readonly<Record<Purpose, Route>>;
   infer: Inference;
   monthlyCents: number;
@@ -64,6 +72,59 @@ export function configuredManaged(
   master: Buffer,
   transport: typeof fetch = fetch,
 ): Managed | undefined {
+  if (env.MANAGED_MODE === "groq-free") {
+    const key = groqKey(env, master);
+    if (!key) return;
+    return {
+      provider: "groq-free",
+      monthlyCents: 0,
+      routes: groqRoutes,
+      async infer(prompt, route, signal) {
+        requireThat(Object.values(groqRoutes).includes(route), 500);
+        const r = await transport(
+          "https://api.groq.com/openai/v1/chat/completions",
+          {
+            method: "POST",
+            redirect: "error",
+            signal,
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: "Bearer " + key(),
+            },
+            body: JSON.stringify({
+              model: route.model,
+              stream: false,
+              reasoning_effort: "low",
+              include_reasoning: false,
+              max_completion_tokens: route.outputMax,
+              response_format: { type: "json_object" },
+              messages: [
+                { role: "system", content: prompt.system },
+                { role: "user", content: prompt.data },
+              ],
+            }),
+          },
+        );
+        requireThat(r.ok, r.status === 429 ? 429 : 502);
+        const { model, usage, choices } = groqCompletion.parse(
+          await boundedJSON(r),
+        );
+        requireThat(
+          model === route.model &&
+            usage.total_tokens ===
+              usage.prompt_tokens + usage.completion_tokens,
+          502,
+        );
+        return {
+          model,
+          input: usage.prompt_tokens,
+          output: usage.completion_tokens,
+          cached: 0,
+          content: choices[0].message.content,
+        };
+      },
+    };
+  }
   if (!env.MANAGED_MODE || env.MANAGED_MODE === "preview") return;
   requireThat(
     env.MANAGED_MODE === "approved" && env.MANAGED_SEALED_KEY,
@@ -196,17 +257,19 @@ export async function reserve(
 ): Promise<Hold> {
   const route = managed.routes[purpose];
   const tokens = route.inputMax + route.outputMax;
+  const free = isFree(managed);
   requireThat(
-    [
-      route.inputMax,
-      route.outputMax,
-      route.inputRate,
-      route.outputRate,
-      managed.monthlyCents,
-    ].every((v) => Number.isSafeInteger(v) && v > 0) &&
-      Number.isSafeInteger(route.cachedRate) &&
-      route.cachedRate >= 0 &&
-      route.cachedRate <= route.inputRate,
+    free ||
+      ([
+        route.inputMax,
+        route.outputMax,
+        route.inputRate,
+        route.outputRate,
+        managed.monthlyCents,
+      ].every((v) => Number.isSafeInteger(v) && v > 0) &&
+        Number.isSafeInteger(route.cachedRate) &&
+        route.cachedRate >= 0 &&
+        route.cachedRate <= route.inputRate),
     500,
   );
   const nanos = cost(route, route.inputMax, 0, route.outputMax);
@@ -221,11 +284,13 @@ export async function reserve(
     429,
     "Managed AI spending limit reached.",
   );
+  if (free) await checkFreeCapacity(q, route);
   const [{ id }] = await q(
     `insert into neural.managed_calls(workspace,period,purpose,model,tokens,nanos)
     values($1,$2,$3,$4,$5,$6) returning id`,
     [s.id, period, purpose, route.model, tokens, nanos],
   );
+  if (free) return { id, workspace: s.id, period, route, nanos, purpose };
   const ceiling = managed.monthlyCents * cent;
   requireThat(nanos <= ceiling, 429, "Managed AI capacity exhausted.");
   // Elevate only for the shared counter. No user-supplied SQL or tenant data.
@@ -274,11 +339,13 @@ export async function runManaged(
         [h.workspace, h.id, input, cached, output, input + output, nanos],
       );
       requireThat(updated.length === 1, 500);
-      const adjusted = await q(
-        "update neural.managed_total set nanos=nanos-$2 where period=$1 returning period",
-        [h.period, h.nanos - nanos],
-      );
-      requireThat(adjusted.length === 1, 500);
+      if (!isFree(managed)) {
+        const adjusted = await q(
+          "update neural.managed_total set nanos=nanos-$2 where period=$1 returning period",
+          [h.period, h.nanos - nanos],
+        );
+        requireThat(adjusted.length === 1, 500);
+      }
       await audit(
         q,
         h.workspace,
@@ -288,7 +355,7 @@ export async function runManaged(
     });
     // Bill reported usage even if downstream validation rejects the answer.
     return JSON.parse(result.content) as unknown;
-  } catch {
+  } catch (error) {
     await db.tx(null, async (q) => {
       const rows = await q(
         "update neural.managed_calls set status='uncertain' where workspace=$1 and id=$2 and status='held' returning id",
@@ -303,6 +370,11 @@ export async function runManaged(
           : "Managed AI · invalid model output",
       );
     });
+    if (error instanceof Problem && error.status === 429)
+      throw new Problem(
+        429,
+        "Groq Free rate limit reached. Retry later or select offline rules.",
+      );
     throw new Problem(
       502,
       "Managed AI request failed. Check usage before retrying.",

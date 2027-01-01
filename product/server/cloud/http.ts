@@ -186,7 +186,16 @@ export function cloud(
               "select j.id,j.binding,c.nanos,m.period,r.hits from neural.rate_windows r,neural.jobs j,neural.managed_calls c,neural.managed_total m,neural.archive_permits p limit 0",
             ),
           );
-          send({ ok: true });
+          send(
+            path === "/readyz"
+              ? {
+                  ok: true,
+                  managed:
+                    ai.managed?.provider ??
+                    (ai.managed ? "configured" : "preview"),
+                }
+              : { ok: true },
+          );
         } catch {
           send({ ok: false }, 503);
         }

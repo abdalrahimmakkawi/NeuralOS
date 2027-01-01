@@ -1,3 +1,4 @@
+import { groqScope } from "./cloud/groq.ts";
 import { readFileSync } from "node:fs";
 import { seal } from "./cloud/keys.ts";
 import { credentialScope } from "./cloud/managed.ts";
@@ -7,6 +8,10 @@ if (process.stdin.isTTY)
   throw Error("Pipe the provider secret via standard input.");
 const key = Buffer.from(process.env.KEY_ENCRYPTION_KEY ?? "", "base64");
 const credential = readFileSync(0, "utf8").trim();
-if (key.length !== 32 || !/^sk-[\w-]{16,500}$/.test(credential))
+const groq = process.env.MANAGED_MODE === "groq-free";
+if (
+  key.length !== 32 ||
+  !(groq ? /^gsk_[\w-]{20,500}$/ : /^sk-[\w-]{16,500}$/).test(credential)
+)
   throw Error("Invalid encryption key or provider credential.");
-console.log(seal(key, credentialScope, credential));
+console.log(seal(key, groq ? groqScope : credentialScope, credential));

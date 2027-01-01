@@ -6,6 +6,18 @@ Individual and team workspaces start with Managed AI. The [third migration](supa
 
 Preview is the shipping configuration. The existing verified policy compiler and exact excerpts work locally on the server. There is no inference traffic, model token consumption or fabricated model output in preview. A request that explicitly requires model inference cannot be released in preview. Owners can select an alternative under Settings & billing. Selecting a different provider clears any previous BYOK or connector configuration.
 
+## Hosted GPT-OSS on Groq Free
+
+Only use a dedicated [Free organization](https://console.groq.com/docs/billing-faqs) without a payment method or upgrade. NeuralOS cannot infer billing tier from a key. A paid key could incur charges despite the zero-cost accounting here. Never reuse this key for other applications. Revoke it before any tier change.
+
+1. Set MANAGED_MODE=groq-free and MANAGED_MONTHLY_CENTS=0 on the backend. Without a key, the service remains in preview.
+2. Create a [Groq API key](https://console.groq.com/keys) in that Free organization. Add GROQ_FREE_API_KEY privately to the Render environment and choose Save and deploy. The server seals it at startup and deletes its process environment copy. Alternatively, pipe it into server/seal-managed.ts with the same mode and master key, then set only MANAGED_SEALED_KEY. Keep credentials out of chat, files, logs, browsers used by subscribers and Git.
+3. Check /readyz for managed=groq-free. This reports configuration only. Verify with a synthetic procedure and evidence request, checking both usage records and citations. To disable, remove the key, set MANAGED_MODE=preview and redeploy. Revoke the credential at Groq.
+
+Managed skill drafting sends procedure text to openai/gpt-oss-120b. Evidence selection sends the task and selected excerpts to openai/gpt-oss-20b. Use synthetic data on staging. Both models run on Groq infrastructure. No local Ollama process or model download is needed. Offline rules, private Ollama and BYOK remain separate choices.
+
+The server reserves against [shared Groq limits](https://console.groq.com/docs/rate-limits) per model across all workspaces in the database. It applies rolling caps of 10 requests and 8,000 tokens per minute and 100 requests and 200,000 tokens per day. A large reservation can block the next call for one minute. Provider limits may vary. Errors and ambiguous usage retain the reservation. Requests never spill to paid inference. Plan attempt and token caps still apply. Free routes record zero cents.
+
 ## Allowances and hard stops
 
 These are proposed monthly limits per workspace, shared by all members and agents, including trials. Managed cost is an included provider budget, not an additional subscriber charge.
@@ -15,7 +27,7 @@ These are proposed monthly limits per workspace, shared by all members and agent
 | Individual | 100 | 2,000,000 | $2 |
 | Team | 500 | 10,000,000 | $10 |
 
-Configure the plan limits using the *_AI, *_MANAGED_TOKENS and *_MANAGED_CENTS settings in [.env.cloud.example](.env.cloud.example). Zero tokens or zero cents disables managed requests for that plan. MANAGED_MONTHLY_CENTS is a separate hard ceiling across all workspaces sharing the database. The template sets it to zero. Use identical settings and synchronized clocks across instances. BYOK charges are external to the managed budget. All providers still share the attempt quota and the 10-per-minute workspace limit.
+Configure the plan limits using the *_AI, *_MANAGED_TOKENS and *_MANAGED_CENTS settings in [.env.cloud.example](.env.cloud.example). Zero tokens disables managed requests for that plan. Zero cents blocks positive-cost routes. MANAGED_MONTHLY_CENTS is a separate hard ceiling across all workspaces sharing the database. The template sets it to zero. Use identical settings and synchronized clocks across instances. BYOK charges are external to the managed budget. All providers still share the attempt quota and the 10-per-minute workspace limit.
 
 1. Authorize workspace membership or a released job. Check subscription, provider selection and revision. Server code selects the task route. An owner may request only the managed provider, with no model name, price, credentials or endpoint.
 2. Lock the workspace and reserve the maximum possible token and dollar consumption in the same PostgreSQL transaction as the attempt counter. A conditional upsert serializes the global monthly spend across web servers and workers. No prompt leaves before commit. An insufficient balance fails with HTTP 429 for synchronous requests or blocks the queued job. No provider fallback or automatic paid retry occurs.

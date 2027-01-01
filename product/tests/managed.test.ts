@@ -1,3 +1,4 @@
+import { groqRoutes, groqScope } from "../server/cloud/groq.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -333,4 +334,133 @@ test("timeouts and malformed meters keep holds, invalid JSON settles and future 
   );
   f.ai.plans.individual.managedCents = 32;
   await assert.rejects(a.call(), /spending limit/);
+});
+
+test("Groq Free requires a zero budget, isolates credentials and rejects forged routes", async () => {
+  const master = randomBytes(32),
+    credential = "gsk_" + randomBytes(28).toString("hex");
+  const env = { MANAGED_MODE: "groq-free", MANAGED_MONTHLY_CENTS: "0" };
+  assert.equal(configuredManaged(env, master), undefined);
+  assert.throws(() =>
+    configuredManaged(
+      { ...env, MANAGED_MONTHLY_CENTS: "1", GROQ_FREE_API_KEY: credential },
+      master,
+    ),
+  );
+  assert.throws(() =>
+    configuredManaged(
+      { ...env, MANAGED_SEALED_KEY: seal(master, credentialScope, credential) },
+      master,
+    ),
+  );
+  const active = { ...env, GROQ_FREE_API_KEY: credential };
+  let calls = 0;
+  const g = configuredManaged(active, master, async (url, opts) => {
+    calls++;
+    assert.equal(url, "https://api.groq.com/openai/v1/chat/completions");
+    assert.equal(opts?.redirect, "error");
+    assert.ok(opts?.signal);
+    assert.equal(
+      new Headers(opts?.headers).get("Authorization"),
+      "Bearer " + credential,
+    );
+    const body = JSON.parse(String(opts?.body));
+    assert.equal(body.include_reasoning, false);
+    assert.equal(body.response_format.type, "json_object");
+    return Response.json({
+      model: body.model,
+      choices: [
+        {
+          finish_reason: calls === 1 ? "length" : "stop",
+          message: { content: "{}" },
+        },
+      ],
+      usage: { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12 },
+    });
+  })!;
+  assert(!active.GROQ_FREE_API_KEY);
+  assert(!JSON.stringify(g).includes(credential));
+  const signal = AbortSignal.timeout(5000);
+  await assert.rejects(g.infer(prompt, routes.compile, signal));
+  assert.equal(calls, 0);
+  await assert.rejects(g.infer(prompt, groqRoutes.compile, signal));
+  assert.equal(
+    (await g.infer(prompt, groqRoutes.evidence, signal)).model,
+    "openai/gpt-oss-20b",
+  );
+});
+
+test("Groq Free uses two hosted models, shared rolling limits, isolated usage and no paid fallback", async (t) => {
+  const f = await setup(t),
+    a = await f.create("individual"),
+    b = await f.create("team");
+  const master = randomBytes(32),
+    credential = "gsk_" + randomBytes(24).toString("hex");
+  const { source, testCases, ...draft } = canonical(
+    { ...templates[0], id: "demo-0", approved: true, version: 1 },
+    1,
+  );
+  const calls: string[] = [];
+  f.ai.managed = configuredManaged(
+    {
+      MANAGED_MODE: "groq-free",
+      MANAGED_MONTHLY_CENTS: "0",
+      MANAGED_SEALED_KEY: seal(master, groqScope, credential),
+    },
+    master,
+    async (url, opts) => {
+      const body = JSON.parse(String(opts?.body));
+      calls.push(body.model);
+      if (calls.length === 3) return new Response(null, { status: 429 });
+      return Response.json({
+        model: body.model,
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              content: JSON.stringify(
+                calls.length === 1 ? draft : { sources: [1] },
+              ),
+            },
+          },
+        ],
+        usage: {
+          prompt_tokens: 1250,
+          completion_tokens: 80,
+          total_tokens: 1330,
+        },
+      });
+    },
+  );
+  const r = await fetch(f.base + "/readyz");
+  assert.equal(((await r.json()) as any).managed, "groq-free");
+  await f.engine.handle(a.user, a.id, "/api/commands", compile);
+  assert.equal((await a.get()).state.workspace.revisions[0].status, "Draft");
+  await assert.rejects(b.call(), /capacity/);
+  assert.equal((await b.read()).managed.tokens, 0);
+  const evidence = f.ai.generate(await b.get(), b.user.id, "evidence")!;
+  await assert.rejects(
+    evidence({ ...prompt, data: "x".repeat(7000) }),
+    /context limit/,
+  );
+  assert.deepEqual(await evidence(prompt), { sources: [1] });
+  assert.deepEqual(calls, ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
+  for (const w of [a, b]) {
+    const data = await w.read();
+    assert.equal(data.managedProvider, "groq-free");
+    assert.equal(data.managed.tokens, 1330);
+    assert.equal(data.managed.nanos, 0);
+    assert(!JSON.stringify(data).includes(credential));
+  }
+  await f.pg.exec(
+    "update neural.managed_calls set created=now()-interval '2 minutes'",
+  );
+  await assert.rejects(b.call(), /rate limit/);
+  assert.equal((await b.read()).managed.uncertain, 1);
+  await assert.rejects(b.call(), /capacity/);
+  assert.equal(calls.length, 3);
+  assert.equal(
+    (await f.pg.query("select * from neural.managed_total")).rows.length,
+    0,
+  );
 });

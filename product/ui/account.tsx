@@ -34,6 +34,7 @@ type Detail = {
   paired: boolean;
   checkout: boolean;
   managedActive: boolean;
+  managedProvider?: "groq-free";
   managed: {
     tokens: number;
     nanos: number;
@@ -302,7 +303,11 @@ function Spaces({
               </label>
               <label>
                 Managed AI cost · {usd(data.managed.nanos)} /{" "}
-                {usd(plan.managedCents * 1e7)}
+                {usd(
+                  data.managedProvider === "groq-free"
+                    ? 0
+                    : plan.managedCents * 1e7,
+                )}
                 <progress
                   value={data.managed.nanos}
                   max={plan.managedCents * 1e7 || 1}
@@ -394,9 +399,11 @@ function Spaces({
               </p>
               {(provider === "managed" || data.provider === "managed") && (
                 <p>
-                  {data.managedActive
-                    ? "NeuralOS routes skill compilation and evidence selection automatically. Selected content goes to the managed provider."
-                    : "Managed AI preview uses server-side rules and exact excerpts. Paid inference is off. No API key or installation is needed."}
+                  {data.managedProvider === "groq-free"
+                    ? "Groq Free runs GPT-OSS 120B for skill drafts and 20B for evidence selection. Groq receives the policy text or task and selected excerpts. Shared free limits apply. Choose offline rules to keep requests within NeuralOS."
+                    : data.managedActive
+                      ? "NeuralOS routes skill compilation and evidence selection automatically. Selected content goes to the managed provider."
+                      : "Managed AI preview uses server-side rules and exact excerpts. Paid inference is off. No API key or installation is needed."}
                 </p>
               )}
               {data.role === "owner" && (

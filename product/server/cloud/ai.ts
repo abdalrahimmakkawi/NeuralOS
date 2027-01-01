@@ -81,7 +81,9 @@ export class AI {
   describe(s: Space) {
     if (s.gateway.provider === "managed")
       return this.managed
-        ? "NeuralOS Managed AI"
+        ? this.managed.provider === "groq-free"
+          ? "NeuralOS Managed AI · Groq Free"
+          : "NeuralOS Managed AI"
         : "Managed AI preview · local rules";
     return s.gateway.provider === "offline"
       ? "Offline"
@@ -105,6 +107,16 @@ export class AI {
         413,
         "Prompt too long.",
       );
+      if (managed?.provider === "groq-free") {
+        requireThat(
+          Buffer.byteLength(prompt.system) +
+            Buffer.byteLength(prompt.data) +
+            256 <=
+            managed.routes[purpose].inputMax,
+          413,
+          "This request exceeds the Groq Free context limit. Shorten the source or select offline rules.",
+        );
+      }
       const { s, hold } = await this.db.tx(actor, async (q) => {
         const s = await space(q, initial.id, true);
         entitled(s);

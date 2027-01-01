@@ -59,6 +59,7 @@ export class Accounts {
           list,
           plans: ai.plans,
           managedActive: !!ai.managed,
+          managedProvider: ai.managed?.provider,
           managed: await managedUsage(q, s.id, period),
           role: role(s, u),
           members: s.members,
