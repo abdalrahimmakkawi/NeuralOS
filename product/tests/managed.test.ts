@@ -617,3 +617,38 @@ test("Workers AI shares a single rolling allowance across models and workspaces 
   );
   assert.deepEqual(await evidence(prompt), { sources: [1] });
 });
+test("member quota reserves, settles and rejects an over-limit user without reducing a teammate's budget", async (t) => {
+  const f = await setup(t),
+    a = await f.create("team"),
+    b = await f.create("individual");
+  const code = (
+    (await f.accounts.handle(a.user, a.id, {
+      action: "invite",
+      role: "member",
+      email: b.user.email,
+    })) as { code: string }
+  ).code;
+  await f.accounts.handle(b.user, "", { action: "accept", code });
+  f.ai.plans.team.memberTokens =
+    groqRoutes.compile.inputMax + groqRoutes.compile.outputMax;
+  f.ai.managed = {
+    provider: "groq-free",
+    monthlyCents: 0,
+    routes: groqRoutes,
+    infer: fake,
+  };
+  await a.call();
+  assert.equal((await a.read()).memberTokens, 110);
+  await assert.rejects(a.call(), /Member token budget/);
+  assert.equal((await a.read()).usage.ai, 1);
+  const second = () => f.accounts.handle(b.user, a.id) as Promise<any>;
+  assert.equal((await second()).memberTokens, 0);
+  assert(!JSON.stringify((await second()).usage).includes(a.user.id));
+  await f.ai.generate(await a.get(), b.user.id, "evidence")!(prompt);
+  assert.equal((await second()).memberTokens, 110);
+  assert.equal((await a.read()).managed.tokens, 220);
+  await f.accounts.handle(a.user, a.id, { action: "remove", user: b.user.id });
+  await assert.rejects(
+    f.ai.generate(await a.get(), b.user.id, "evidence")!(prompt),
+  );
+});

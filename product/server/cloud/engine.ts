@@ -319,7 +319,11 @@ export class Engine {
     try {
       const s = await db.tx(null, (q) => space(q, wid));
       entitled(s);
-      const { w, b } = hydrate(s, this.ai, null);
+      // Use the submitting member for quota and membership checks, including queued work.
+      const stored = s.state?.jobs.find((row: { id: string }) => row.id === id);
+      const principal = stored && (JSON.parse(stored.body) as Job).principal;
+      requireThat(principal && s.members[principal], 403);
+      const { w, b } = hydrate(s, this.ai, principal);
       try {
         if (
           attempts <= 3 &&
@@ -361,6 +365,8 @@ export class Engine {
             s.paid_until ? +new Date(s.paid_until) : 0,
           ) > Date.now() &&
           (!claim.binding || binding(s, this.ai) === claim.binding) &&
+          !!j.principal &&
+          !!s.members[j.principal] &&
           j.status === "Ready" &&
           b.current(j);
         if (!valid || !isDeepStrictEqual(original, j)) finished = undefined;

@@ -145,7 +145,15 @@ export class AI {
           "AI attempt " + s.gateway.provider + " / " + s.gateway.model,
         );
         const hold = managed
-          ? await reserve(q, s, this.plans[s.plan], managed, purpose, period)
+          ? await reserve(
+              q,
+              s,
+              this.plans[s.plan],
+              managed,
+              purpose,
+              period,
+              actor,
+            )
           : undefined;
         return { s, hold };
       });

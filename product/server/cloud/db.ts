@@ -100,6 +100,7 @@ export function entitled(s: Space) {
   );
 }
 export type Limits = {
+  memberTokens: number;
   tokens: number;
   managedCents: number;
   seats: number;
@@ -133,6 +134,7 @@ export function plans(e: NodeJS.ProcessEnv): Plans {
   return {
     individual: {
       seats: 1,
+      memberTokens: tokens(e.INDIVIDUAL_MANAGED_TOKENS, 2_000_000),
       tokens: tokens(e.INDIVIDUAL_MANAGED_TOKENS, 2_000_000),
       managedCents: budget(e.INDIVIDUAL_MANAGED_CENTS, 200),
       ai: n(e.INDIVIDUAL_AI, 100),
@@ -141,6 +143,10 @@ export function plans(e: NodeJS.ProcessEnv): Plans {
     },
     team: {
       seats: n(e.TEAM_SEATS, 5),
+      memberTokens: Math.min(
+        tokens(e.TEAM_MEMBER_TOKENS, 2_000_000),
+        tokens(e.TEAM_MANAGED_TOKENS, 10_000_000),
+      ),
       tokens: tokens(e.TEAM_MANAGED_TOKENS, 10_000_000),
       managedCents: budget(e.TEAM_MANAGED_CENTS, 1000),
       ai: n(e.TEAM_AI, 500),

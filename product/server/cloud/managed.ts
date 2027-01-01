@@ -276,6 +276,7 @@ type Hold = {
   route: Route;
   nanos: number;
   purpose: Purpose;
+  member?: string;
 };
 // Called with the authorized workspace row locked and the attempt quota charged
 // in this same transaction. Do not send a prompt until the commit succeeds.
@@ -286,7 +287,9 @@ export async function reserve(
   managed: Managed,
   purpose: Purpose,
   period: string,
+  actor: string | null,
 ): Promise<Hold> {
+  requireThat(actor && s.members[actor], 403);
   const route = managed.routes[purpose];
   const tokens = route.inputMax + route.outputMax;
   const free = isFree(managed);
@@ -316,6 +319,22 @@ export async function reserve(
     429,
     "Managed AI spending limit reached.",
   );
+  // Lock order is workspace, member, then provider. Failed calls retain the
+  // same worst-case reservation on both the member and workspace ledgers.
+  if (s.plan === "team") {
+    requireThat(
+      tokens <= limits.memberTokens,
+      429,
+      "Member token budget exhausted.",
+    );
+    const rows = await q(
+      `insert into neural.usage as u(workspace,period,metric,count)
+    values($1,$2,$3,$4) on conflict(workspace,period,metric) do update
+    set count=u.count+excluded.count where u.count+excluded.count <= $5 returning count`,
+      [s.id, period, "member-tokens:" + actor, tokens, limits.memberTokens],
+    );
+    requireThat(rows.length === 1, 429, "Member token budget exhausted.");
+  }
   if (free) {
     if (managed.provider === "cloudflare-free")
       await checkCloudflareCapacity(q, route);
@@ -326,7 +345,16 @@ export async function reserve(
     values($1,$2,$3,$4,$5,$6) returning id`,
     [s.id, period, purpose, route.model, tokens, nanos],
   );
-  if (free) return { id, workspace: s.id, period, route, nanos, purpose };
+  if (free)
+    return {
+      id,
+      workspace: s.id,
+      period,
+      route,
+      nanos,
+      purpose,
+      member: s.plan === "team" ? actor : undefined,
+    };
   const ceiling = managed.monthlyCents * cent;
   requireThat(nanos <= ceiling, 429, "Managed AI capacity exhausted.");
   // Elevate only for the shared counter. No user-supplied SQL or tenant data.
@@ -342,7 +370,15 @@ export async function reserve(
   );
   await q("select set_config('neural.internal',$1,true)", [previous]);
   requireThat(total.length, 429, "Managed AI capacity exhausted.");
-  return { id, workspace: s.id, period, route, nanos, purpose };
+  return {
+    id,
+    workspace: s.id,
+    period,
+    route,
+    nanos,
+    purpose,
+    member: s.plan === "team" ? actor : undefined,
+  };
 }
 
 export async function runManaged(
@@ -375,6 +411,18 @@ export async function runManaged(
         [h.workspace, h.id, input, cached, output, input + output, nanos],
       );
       requireThat(updated.length === 1, 500);
+      if (h.member) {
+        const refunded = await q(
+          "update neural.usage set count=count-$4 where workspace=$1 and period=$2 and metric=$3 returning count",
+          [
+            h.workspace,
+            h.period,
+            "member-tokens:" + h.member,
+            r.inputMax + r.outputMax - input - output,
+          ],
+        );
+        requireThat(refunded.length === 1, 500);
+      }
       if (!isFree(managed)) {
         const adjusted = await q(
           "update neural.managed_total set nanos=nanos-$2 where period=$1 returning period",

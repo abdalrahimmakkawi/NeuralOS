@@ -70,7 +70,14 @@ export class Accounts {
           checkout: !!this.checkout,
           trial: s.trial_until,
           paid: s.paid_until,
-          usage: Object.fromEntries(counters.map((r) => [r.metric, r.count])),
+          memberTokens:
+            counters.find((r) => r.metric === "member-tokens:" + u.id)?.count ??
+            0,
+          usage: Object.fromEntries(
+            counters
+              .filter((r) => !r.metric.startsWith("member-tokens:"))
+              .map((r) => [r.metric, r.count]),
+          ),
         };
       });
     const c = cmd.parse(raw);

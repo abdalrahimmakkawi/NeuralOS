@@ -34,6 +34,7 @@ type Detail = {
   paired: boolean;
   checkout: boolean;
   managedActive: boolean;
+  memberTokens: number;
   managedProvider?: "groq-free" | "cloudflare-free";
   managed: {
     tokens: number;
@@ -296,6 +297,16 @@ function Spaces({
                   <progress value={data.usage[k] || 0} max={plan[k]} />
                 </label>
               ))}
+              {plan.seats > 1 && (
+                <label>
+                  Your team usage · {data.memberTokens.toLocaleString()} /{" "}
+                  {plan.memberTokens.toLocaleString()} tokens
+                  <progress
+                    value={data.memberTokens}
+                    max={plan.memberTokens || 1}
+                  />
+                </label>
+              )}
               <label>
                 Managed tokens · {data.managed.tokens.toLocaleString()} /{" "}
                 {plan.tokens.toLocaleString()}
