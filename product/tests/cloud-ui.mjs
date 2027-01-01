@@ -23,6 +23,15 @@ try {
         fullPage: true,
       });
   };
+  await p.route("https://api.pwnedpasswords.com/range/*", (route) =>
+    route.fulfill({
+      headers: {
+        "access-control-allow-origin": "*",
+        "access-control-allow-headers": "*",
+      },
+      body: ("A".repeat(35) + ":2\r\n").repeat(800),
+    }),
+  );
   await p.goto(f.base);
   await p.getByRole("heading", { name: "Sign in" }).waitFor();
   const logo = p.locator(".brand .neural-mark");

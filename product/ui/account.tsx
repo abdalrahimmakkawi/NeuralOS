@@ -1,4 +1,5 @@
 import { useState, useEffect, type ReactNode, type FormEvent } from "react";
+import { screenSignup } from "./breach.ts";
 import { Brand } from "./brand.tsx";
 import { createClient, type Session } from "@supabase/supabase-js";
 import {
@@ -79,6 +80,7 @@ export function Account({ children }: { children: (a: Access) => ReactNode }) {
       password: String(form.get("password")),
     };
     try {
+      if (signup) await screenSignup(input.password);
       const r = signup
         ? await auth!.signUp(input)
         : await auth!.signInWithPassword(input);
@@ -113,6 +115,12 @@ export function Account({ children }: { children: (a: Access) => ReactNode }) {
                 autoComplete={signup ? "new-password" : "current-password"}
               />
             </label>
+            {signup && (
+              <small>
+                On signup, a five-character hash prefix is checked with Pwned
+                Passwords. Your password stays out of that check.
+              </small>
+            )}
             {msg && <p role="alert">{msg}</p>}
             <button className="primary" disabled={busy}>
               {signup ? "Create account" : "Sign in"}

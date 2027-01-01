@@ -168,6 +168,7 @@ export function cloud(
       "Content-Security-Policy",
       "default-src 'self'; connect-src 'self' " +
         new URL(pub.url).origin +
+        " https://api.pwnedpasswords.com/range/" +
         "; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
     );
     const send = (value: unknown, status = 200) => {

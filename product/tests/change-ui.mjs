@@ -36,6 +36,15 @@ const source = async (text) => {
   await button("Authorize source").waitFor();
 };
 try {
+  await p.route("https://api.pwnedpasswords.com/range/*", (route) =>
+    route.fulfill({
+      headers: {
+        "access-control-allow-origin": "*",
+        "access-control-allow-headers": "*",
+      },
+      body: ("A".repeat(35) + ":2\r\n").repeat(800),
+    }),
+  );
   await p.goto(f.base);
   await click("Create an account");
   await fill("Work email", "review@aster.example");
